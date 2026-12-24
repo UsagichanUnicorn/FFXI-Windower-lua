@@ -5,6 +5,7 @@
 --              under the second number (default 50%) it uses the best tier it can (Cure IV, III, II, Cure).
 --   Phalanx    kept up (PLD main only, level 77; lasts 180 seconds)
 --   Enlight    kept up (PLD main only, level 85; lasts 3 minutes). enlight 1|2|off picks Enlight or Enlight II.
+--   Crusade    kept up (PLD main only, level 88; 18 MP, lasts 5 minutes, gives Enmity +30)
 --   Reprisal   kept up (PLD main only, level 61; 1 minute, 3 minute recast, so it is up about a third of the time)
 --   Flash      cast once on each new target when the fight starts (PLD level 37, 25 MP, range 20')
 --   Magic burst  Light / Radiance skillchains on the hunt target are burst with Holy; with Divine Emblem ready,
@@ -25,6 +26,7 @@ local defaults = {
     enlight = true,       -- old setting, only read once to carry an old "enlight off" over
     enlight_spell = 'I',  -- 'I' (Enlight), 'II' (Enlight II) or 'off' (words, not digits: a digit gets saved as a number and the settings file then complains)
     reprisal = true,
+    crusade = true,
     sentinel = true,
     mb = true,            -- magic burst Light skillchains with Holy (Holy II after Divine Emblem)
     mb_delay = 1.5,       -- seconds to wait after the chain forms before bursting
@@ -48,7 +50,7 @@ local RECAST_AFTER = 150   -- seconds before Phalanx / Enlight are recast, whate
 
 local SPELL, SENTINEL_ID, EMBLEM_ID, EMBLEM_BUFF, BUFF_IDS = {}, nil, nil, nil, {}
 pcall(function()
-    local wanted = {['Phalanx'] = true, ['Enlight'] = true, ['Enlight II'] = true, ['Flash'] = true, ['Reprisal'] = true, ['Holy'] = true, ['Holy II'] = true}
+    local wanted = {['Phalanx'] = true, ['Enlight'] = true, ['Enlight II'] = true, ['Flash'] = true, ['Reprisal'] = true, ['Crusade'] = true, ['Holy'] = true, ['Holy II'] = true}
     for _, n in ipairs(LOW_TIERS) do wanted[n] = true end
     for _, n in ipairs(BIG_TIERS) do wanted[n] = true end
     for _, v in pairs(res.spells) do
@@ -64,7 +66,7 @@ pcall(function()
     -- The game has other buffs with the same name as some of these, so every buff called "Phalanx" or "Enlight" counts
     for id, v in pairs(res.buffs) do
         if v.en == 'Divine Emblem' then EMBLEM_BUFF = v.id or id end
-        if v.en == 'Phalanx' or v.en == 'Enlight' or v.en == 'Enlight II' or v.en == 'Reprisal' then
+        if v.en == 'Phalanx' or v.en == 'Enlight' or v.en == 'Enlight II' or v.en == 'Reprisal' or v.en == 'Crusade' then
             BUFF_IDS[v.en] = BUFF_IDS[v.en] or {}
             table.insert(BUFF_IDS[v.en], v.id or id)
         end
@@ -110,6 +112,7 @@ local function try_buffs(player, buffs, now)
     local list = {
         {'Phalanx', settings.phalanx},
         {tier == 'II' and 'Enlight II' or 'Enlight', tier == 'I' or tier == 'II'},
+        {'Crusade', settings.crusade},
         {'Reprisal', settings.reprisal},
     }
     for _, e in ipairs(list) do
@@ -261,6 +264,7 @@ function mod.command(cmd, args)
     if cmd == 'pldcure' then flag('cure', 'PLD cure', args)
     elseif cmd == 'phalanx' then flag('phalanx', 'Phalanx', args)
     elseif cmd == 'reprisal' then flag('reprisal', 'Reprisal', args)
+    elseif cmd == 'crusade' then flag('crusade', 'Crusade', args)
     elseif cmd == 'enlight' then
         local a = args[2]
         local words = {on = 'I', ['1'] = 'I', ['2'] = 'II', off = 'off'}
@@ -307,10 +311,10 @@ function mod.command(cmd, args)
 end
 
 function mod.show(say, onoff)
-    say(('PLD: cure %s (under %d%%, strongest under %d%%)   Phalanx %s   Enlight %s   Reprisal %s   Sentinel %s'):format(
+    say(('PLD: cure %s (under %d%%, strongest under %d%%)   Phalanx %s   Enlight %s   Crusade %s   Reprisal %s   Sentinel %s'):format(
         onoff(settings.cure), settings.cure_hpp or 75, settings.cure_big_hpp or 50,
         onoff(settings.phalanx), (settings.enlight_spell == 'II' and 'II' or settings.enlight_spell == 'off' and 'off' or 'I'),
-        onoff(settings.reprisal), onoff(settings.sentinel)))
+        onoff(settings.crusade), onoff(settings.reprisal), onoff(settings.sentinel)))
     say('PLD Flash at the start of a fight: ' .. onoff(settings.flash))
     say(('PLD magic burst (Light chains): %s   Divine Emblem + Holy II: %s   delay %.1fs'):format(
         onoff(settings.mb), onoff(settings.emblem), tonumber(settings.mb_delay) or 1.5))
@@ -322,6 +326,7 @@ mod.help = {
     '//hunter phalanx [on|off]   PLD: keep Phalanx up (PLD main)',
     '//hunter enlight [1|2|off]   PLD: keep Enlight (1) or Enlight II (2) up (PLD main)',
     '//hunter reprisal [on|off]   PLD: keep Reprisal up (PLD main)',
+    '//hunter crusade [on|off]   PLD: keep Crusade up (PLD main, level 88)',
     '//hunter pldmb [on|off]   PLD: burst Light skillchains with Holy (Holy II after Divine Emblem)',
     '//hunter pldemblem [on|off]   PLD: use Divine Emblem + Holy II for the burst when it is ready',
     '//hunter pldmbdelay <sec>   PLD: wait after the chain forms before bursting (default 1.5)',

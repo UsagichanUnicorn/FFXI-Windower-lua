@@ -405,13 +405,13 @@ PLD  Paladin  (basic; works on yourself only)
   Magic burst: when a Light or Radiance skillchain forms on your target, Hunter casts Holy (level 55). If
   Divine Emblem (level 78, 3 minute recast) is ready and Holy II (level 99) can be cast, it uses Divine
   Emblem first and casts Holy II instead. Other skillchains are ignored. Holy II costs 150 MP.
-  Phalanx (level 77), Enlight (level 85) and Reprisal (level 61) are kept up when PLD is your MAIN
+  Phalanx (level 77), Enlight (level 85), Crusade (level 88, 18 MP, lasts 5 minutes, Enmity +30) and Reprisal (level 61) are kept up when PLD is your MAIN
   job and are recast when the buff is gone. Enlight can be Enlight II instead (enlight 2; needs the
   job point gift). Reprisal lasts 1 minute with a 3 minute recast, so it is up about a third of the time. Sentinel is used whenever
   it is ready and you are fighting (30 second duration, 5 minute recast, so it is not always up).
   //hunter pldcure [on|off]          //hunter phalanx [on|off]
   //hunter enlight [1|2|off]         Enlight, Enlight II, or neither (default 1)
-  //hunter reprisal [on|off]         //hunter sentinel [on|off]
+  //hunter reprisal [on|off]         //hunter crusade [on|off]         //hunter sentinel [on|off]
   //hunter flash [on|off]
   //hunter pldmb [on|off]           burst Light skillchains (Light and Radiance) with Holy (PLD main only)
   //hunter pldemblem [on|off]        when Divine Emblem is ready, use it and burst with Holy II instead
