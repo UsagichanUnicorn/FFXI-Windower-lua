@@ -112,6 +112,10 @@ local defaults = {
     ring_trizek = false,
     ring_facility = false,
     ring_capacity = false,
+    mantle = false,       -- swap in the capacity point mantle just before a kill (//hunter mantle)
+    mantle_item = 'Aptitude Mantle +1',
+    mantle_hpp = 15,      -- ... when the target is at or below this HP %
+    mantle_gs = true,     -- tell GearSwap to leave the back slot alone while the mantle is on
     food = '',            -- food to eat from your inventory whenever the Food effect is gone ('' = off)
     trusts = true,        -- summon a Trust again when it died in a fight (the ones you had summoned when Hunter started)
     nm = '',              -- priority target: this monster is picked ahead of everything else whenever it is up
@@ -1563,6 +1567,65 @@ pk.rings = function(player, buffs, now)
     return true
 end
 
+-- Capacity Point mantle: worn only for the last part of a kill (the bonus is given when the monster dies)
+--------------------------------------------------------------------------
+local mantle = {on = false, orig = nil, at = 0, tgt = nil, gs = false}
+
+-- Is GearSwap loaded? Windower's addon list (windower.addons.list, from a Windower staff post; if the call does not
+-- work here it is assumed to be loaded, which is what the setting alone would say)
+local function gearswap_loaded()
+    local ok, list = pcall(function() return windower.addons.list() end)
+    if not ok or type(list) ~= 'table' then return true end
+    for k, v in pairs(list) do
+        if tostring(k):lower() == 'gearswap' or tostring(v):lower() == 'gearswap' then return true end
+    end
+    return false
+end
+
+local function back_worn()   -- name of what is in the back slot (nil = empty)
+    local eq = windower.ffxi.get_items('equipment')
+    if not eq or not eq.back or eq.back == 0 then return nil end
+    local it = windower.ffxi.get_items(eq.back_bag, eq.back)
+    local def = it and it.id and res.items[it.id]
+    return def and def.en
+end
+
+local function mantle_restore()
+    if mantle.gs then windower.send_command('gs enable back') end
+    if mantle.orig and back_worn() ~= mantle.orig then game_cmd('/equip back "' .. mantle.orig .. '"') end
+    mantle.on, mantle.orig, mantle.gs, mantle.tgt = false, nil, false, nil
+end
+
+pk.mantle_stop = function()
+    if mantle.on then mantle_restore() end
+end
+
+pk.mantle = function(player, now)
+    if mantle.on then
+        local t = windower.ffxi.get_mob_by_target('t')
+        if player.status ~= 1 or not t or t.id ~= mantle.tgt or (t.hpp or 0) <= 0 or now - mantle.at > 180 then
+            mantle_restore()
+        end
+        return
+    end
+    if not settings.mantle or player.status ~= 1 or cast_busy(now) then return end
+    if now < (mantle.retry or 0) then return end
+    local t = windower.ffxi.get_mob_by_target('t')
+    if not t or t.spawn_type ~= 16 or not t.hpp or t.hpp <= 0 or t.hpp > (settings.mantle_hpp or 15) then return end
+    local name = settings.mantle_item
+    local cur = back_worn()
+    if cur == name then mantle.retry = now + 5 return end   -- already wearing it
+    if not ring_find({name = name}) then
+        mantle.retry = now + 600
+        chat(name .. ': not in your inventory or wardrobes - mantle swap skipped for 10 minutes')
+        return
+    end
+    mantle.on, mantle.orig, mantle.at, mantle.tgt = true, cur, now, t.id
+    mantle.gs = settings.mantle_gs and gearswap_loaded() or false
+    if mantle.gs then windower.send_command('gs disable back') end
+    game_cmd('/equip back "' .. name .. '"')
+end
+
 local function ring_report()
     local active = ring_bonus_active((function()
         local b, p = {}, windower.ffxi.get_player()
@@ -1701,6 +1764,8 @@ tick = function()
         queue(0.4)
         return
     end
+
+    pk.mantle(player, now)
 
     -- Food: eat again when the Food effect has worn off
     if pk.rings(player, buffs, now) then
@@ -2139,6 +2204,7 @@ stop = function()
     run_gen = run_gen + 1
     running = false
     trusts.reset()
+    pk.mantle_stop()
     home = nil
     reset_cast()
     hold_back(false)
@@ -2350,6 +2416,24 @@ windower.register_event('addon command', function(...)
         else
             chat('Food: ' .. settings.food .. ' (eaten from your inventory whenever the Food effect is gone)')
         end
+    elseif cmd == 'mantle' or cmd == 'mantlegs' then
+        local key = (cmd == 'mantle') and 'mantle' or 'mantle_gs'
+        if args[2] == 'on' then settings[key] = true
+        elseif args[2] == 'off' then settings[key] = false
+        else settings[key] = not settings[key] end
+        settings:save()
+        if cmd == 'mantle' then
+            chat(('%s just before a kill: %s (at %d%% target HP or less)'):format(settings.mantle_item, settings.mantle and 'on' or 'off', settings.mantle_hpp or 15))
+        else
+            chat('Mantle: GearSwap told to leave the back slot alone while it is on: ' .. (settings.mantle_gs and 'yes' or 'no'))
+        end
+    elseif cmd == 'mantlehp' then
+        local n = tonumber(args[2])
+        if n and n >= 1 and n <= 100 then
+            settings.mantle_hpp = math.floor(n)
+            settings:save()
+        end
+        chat('Mantle goes on when the target is at ' .. (settings.mantle_hpp or 15) .. '% HP or less')
     elseif cmd == 'rings' then
         ring_report()
     elseif cmd == 'endorsement' or cmd == 'trizek' or cmd == 'facility' or cmd == 'capacity' then
@@ -2511,6 +2595,7 @@ windower.register_event('addon command', function(...)
             '//hunter wstp <1000-3000>   TP needed before using a weaponskill',
             '//hunter aeonic <weaponskill>|on|off   without Aftermath Lv.3: hold TP to 3000, use that weaponskill, then back to normal',
             '//hunter food <item>|off   eat this food from your inventory whenever the Food effect wears off',
+            '//hunter mantle [on|off]   put on the Aptitude Mantle +1 when the target is nearly dead, swap back after; mantlehp <percent>, mantlegs [on|off]',
             '//hunter endorsement|trizek|facility|capacity [on|off]   use that Capacity Point ring when no bonus is active; //hunter rings shows their state',
             '//hunter assist <name>|off    fight whatever that party member fights instead of picking targets (no walking home either)',
             '//hunter assistwarp [on|off]     in assist mode, warp home with the Warp Ring when the party disbands (default on)',
