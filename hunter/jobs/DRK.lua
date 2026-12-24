@@ -46,15 +46,23 @@ core.register_buff_names({'Arcane Circle', 'Last Resort', 'Souleater', 'Endark',
 local BUFF = core.BUFF
 local res = core.res
 
+-- DRK as a support job: only what the support job can use at its level (levels from bg-wiki's Dark Knight page).
+-- Sub-job accessible: Last Resort 15, Souleater 30, Absorb-DEX 41, Absorb-STR 43. Main job only: Arcane Circle's use here,
+-- Absorb-ACC (61), Aspir II (78), Endark (85), Endark II, all tier III nukes, and the magic burst.
+local function sub_level_ok(player, need)
+    if player.main_job == 'DRK' then return true end
+    return (player.sub_job_level or 0) >= need
+end
+
 mod.ja = {
     {name = 'Arcane Circle', tgt = '<me>',
         need = function(c) return settings.arcane_circle and c.main('DRK') and c.player.status == 1
             and BUFF['Arcane Circle'] and not c.buffs[BUFF['Arcane Circle']] end},
     {name = 'Last Resort', tgt = '<me>',
-        need = function(c) return settings.last_resort and c.has('DRK') and c.player.status == 1
+        need = function(c) return settings.last_resort and c.has('DRK') and sub_level_ok(c.player, 15) and c.player.status == 1
             and BUFF['Last Resort'] and not c.buffs[BUFF['Last Resort']] end},
     {name = 'Souleater', tgt = '<me>',
-        need = function(c) return settings.souleater and c.has('DRK') and c.player.status == 1
+        need = function(c) return settings.souleater and c.has('DRK') and sub_level_ok(c.player, 30) and c.player.status == 1
             and (c.player.vitals.hpp or 0) >= (settings.souleater_min_hpp or 80)
             and BUFF['Souleater'] and not c.buffs[BUFF['Souleater']] end},
 }
@@ -77,6 +85,7 @@ end
 
 local function try_endark(player, buffs, now)
     local tier = endark_tier()
+    if player.main_job ~= 'DRK' then return false end   -- Endark is main job only
     if tier == 0 or not core.cast_ok(player, buffs, now, 'DRK') then return false end
     local sp = (tier == 2) and ENDARK['Endark II'] or ENDARK['Endark']
     if not sp then return false end
@@ -294,7 +303,8 @@ local function try_absorb(player, mob, buffs, now)
     if not env then return false end
     for _, key in ipairs({'acc', 'dex'}) do
         local sp = ABSORBS[key]
-        if sp and settings['absorb_' .. key] and core.usable(env, player, sp) then
+        local allowed = (key == 'acc') and player.main_job == 'DRK' or (key == 'dex' and sub_level_ok(player, 41))
+        if sp and allowed and settings['absorb_' .. key] and core.usable(env, player, sp) then
             core.cast_spell(sp, '<t>', nil, 'Cast ' .. sp.en)
             return true
         end
@@ -305,7 +315,7 @@ end
 -- Aspir II when MP is getting low (it is only 5 MP; the 75 s recast is the throttle)
 local function try_aspir(player, mob, buffs, now)
     local sp = ABSORBS.aspir
-    if not settings.aspir or not sp then return false end
+    if not settings.aspir or not sp or player.main_job ~= 'DRK' then return false end   -- Aspir II is main job only
     if mb_pending or mb_follow then return false end
     if not core.cast_ok(player, buffs, now, 'DRK') then return false end
     if (player.vitals.mpp or 100) >= (tonumber(settings.aspir_mpp) or 50) then return false end

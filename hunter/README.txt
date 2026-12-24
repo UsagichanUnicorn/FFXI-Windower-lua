@@ -132,6 +132,21 @@ AEONIC MODE
   is spent on the aeonic weaponskill first. Magian WS mode (mws) still takes priority near the end of a fight.
   Use the weaponskill that gives your weapon its Aftermath; Hunter does not check what the weapon is.
 
+CAPACITY POINT RINGS
+  //hunter endorsement [on|off]     Endorsement Ring (+200%, once every 2 hours)
+  //hunter trizek [on|off]          Trizek Ring (+150%, once every 2 hours)
+  //hunter facility [on|off]        Facility Ring (+150%, 3 charges, 15 minutes between uses)
+  //hunter capacity [on|off]        Capacity Ring (+50%, 7 charges, 15 minutes between uses)
+  //hunter rings                    shows the rings: on/off, where they are, charges, time until ready
+  All off by default. When no capacity point bonus is active (Commitment or Dedication), you are not engaged
+  (right after a kill is fine, even if the next target is already picked; Hunter holds still for the few seconds it takes) and a switched-on ring is ready, Hunter equips it in the Ring2 slot, waits
+  6 seconds (its use delay is 5), uses it, then puts the ring that was in Ring2 back. A new bonus replaces the old
+  one, so no ring is used while a bonus is still running. The order is Endorsement, Trizek, Facility, Capacity: the
+  rings that recharge go first and the ones with limited charges last. Facility and Capacity switch themselves
+  off when they are out of charges. If a ring does not take effect (still recharging, wrong bag) it is left alone
+  for 10 minutes. The rings must be in your inventory or a wardrobe, not a satchel, sack or case.
+  If you engage or a monster hits you after it has started, the ring is swapped back at once.
+
 FOOD
   //hunter food <item name>   e.g. //hunter food Grape Daifuku. Whenever the Food effect is gone, Hunter eats
                               one from your inventory (an exact item name; case does not matter).
@@ -165,6 +180,8 @@ TRUSTS
   - If the Trust's spell is still on recast or cannot be cast, Hunter carries on hunting and tries again later.
   - The spell used is the one you last cast for that Trust while Hunter was loaded; otherwise the newest
     version you know (for example Shantotto II over Shantotto).
+  - If a real player joins or leaves your party, the game dismisses all Trusts. Hunter sees that and stops tracking
+    them (it does not count it as a death and does not summon them). Summon them yourself and use //hunter trusts now.
   - Zoning or stopping Hunter clears the list. Trusts you summon after starting are not tracked until you
     use //hunter trusts now.
   //hunter trusts [on|off|now]   on/off (default on). With no argument it shows what is tracked.
@@ -350,6 +367,8 @@ DRK  Dark Knight
   Keeps Arcane Circle and Last Resort up; optional Souleater (costs HP) and Endark. In melee it
   casts Absorb-ACC and Absorb-DEX on the target (when MP is above absorbmpp) and Aspir II when
   MP is low (not on undead). Magic burst when DRK is main (see MAGIC BURST).
+  As a support job DRK only uses what the support job can have at its level: Last Resort (15), Souleater (30) and
+  Absorb-DEX (41). Arcane Circle, Absorb-ACC, Aspir II, Endark and the magic burst are main-job only.
   //hunter arcanecircle [on|off]      //hunter lastresort [on|off]
   //hunter souleater [on|off]         only used above 80% HP
   //hunter endark [1|2|off]           Endark (1) or Endark II (2; needs the job point gift)
@@ -450,3 +469,8 @@ STALE MONSTER ENTRIES
   After a portal or zone change the game can keep a monster in its list that is no longer really there, with a distance
   that does not match its own position. Hunter ignores any monster whose reported distance disagrees with its coordinates
   by more than 3 yalms (a real monster always agrees with itself). With //hunter movedebug on, each one it skips is logged.
+
+CASTING
+  Every spell Hunter casts (Flash, cures, buffs, nukes, trusts) first stops all movement and waits a moment (0.15 s)
+  before the spell is sent, then stands still until the game says the cast finished or was interrupted. Moving cancels
+  a cast, and before this the character could keep walking for up to a second after the spell was sent.
