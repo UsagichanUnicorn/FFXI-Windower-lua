@@ -71,7 +71,7 @@ pcall(function()
     -- The game has other buffs with the same name as some of these, so every buff called "Phalanx" or "Enlight" counts
     for id, v in pairs(res.buffs) do
         if v.en == 'Divine Emblem' then EMBLEM_BUFF = v.id or id end
-        if v.en == 'Phalanx' or v.en == 'Enlight' or v.en == 'Enlight II' or v.en == 'Reprisal' or v.en == 'Crusade' then
+        if v.en == 'Phalanx' or v.en == 'Enlight' or v.en == 'Enlight II' or v.en == 'Reprisal' or v.en == 'Crusade' or v.en == 'Enmity Boost' then
             BUFF_IDS[v.en] = BUFF_IDS[v.en] or {}
             table.insert(BUFF_IDS[v.en], v.id or id)
         end
@@ -81,10 +81,14 @@ end)
 local function has_buff(buffs, name)
     local names = {name}
     if name:sub(1, 7) == 'Enlight' then names = {'Enlight', 'Enlight II'} end   -- either one counts
+    if name == 'Crusade' then names = {'Crusade', 'Enmity Boost'} end   -- the effect shows as Enmity Boost (289)
     for _, n in ipairs(names) do
         for _, id in ipairs(BUFF_IDS[n] or {}) do
             if buffs[id] then return true end
         end
+        -- the spell's own entry in the game resources names the status it gives (the buff is not always called the same)
+        local sp = SPELL[n]
+        if sp and sp.status and buffs[sp.status] then return true end
     end
     return false
 end
@@ -136,7 +140,7 @@ end
 
 -- A cast of ours finished: Phalanx and Enlight are not tried again for a while
 function mod.on_cast_finish(id)
-    for _, name in ipairs({'Phalanx', 'Enlight', 'Enlight II'}) do
+    for _, name in ipairs({'Phalanx', 'Enlight', 'Enlight II', 'Crusade'}) do
         if SPELL[name] and SPELL[name].id == id then return RECAST_AFTER end
     end
 end
