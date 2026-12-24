@@ -147,6 +147,19 @@ CAPACITY POINT RINGS
   for 10 minutes. The rings must be in your inventory or a wardrobe, not a satchel, sack or case.
   If you engage or a monster hits you after it has started, the ring is swapped back at once.
 
+CAPACITY POINT MANTLE
+  The Capacity Point bonus is given when the monster dies, so the mantle only needs to be on at the end of the fight.
+  //hunter mantle [on|off]        off by default. Turn it off on jobs that are not leveling (master level).
+  When your target is at or below mantlehp percent HP, Hunter puts the mantle on in the back slot. When the target is
+  dead (or you stop fighting it, or Hunter stops) it puts back what was in the back slot before.
+  //hunter mantlehp <percent>     default 15. Higher = on earlier, lower = on later (less margin if the kill is quick).
+  //hunter mantlegs [on|off]      default on. GearSwap would put its own back piece on again at the next swap, so Hunter
+                                  sends //gs disable back when the mantle goes on and //gs enable back when it comes off.
+                                  Hunter checks that GearSwap is loaded first and skips the commands if it is not.
+                                  Turn this off to never send them.
+  The mantle is set with the mantle_item setting in data/settings.xml (default "Aptitude Mantle +1"). It has to be
+  in your inventory or a wardrobe. If the back slot was empty, the mantle just stays on afterwards.
+
 FOOD
   //hunter food <item name>   e.g. //hunter food Grape Daifuku. Whenever the Food effect is gone, Hunter eats
                               one from your inventory (an exact item name; case does not matter).
