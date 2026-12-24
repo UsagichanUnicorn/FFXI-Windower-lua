@@ -10,6 +10,8 @@ local trust_roster = {}      -- [party name] = {spell = id or nil, dead = bool, 
 local trust_cast_by_name = {}-- [party name] = id of the Trust spell you last cast for it
 local trust_fight_seen = 0   -- last time a fight was going on
 local trust_wait_until = 0   -- after sending a summon: give the Trust a moment to appear
+local people = nil         -- names of the real players in the party last time we looked
+local people_changed = -1e9 -- when that list last changed
 local trust_msg_at = {}      -- throttle for chat lines
 
 local trust_by_name, trust_by_id = nil, nil
@@ -51,6 +53,24 @@ local function trusts_present()
     return out
 end
 
+-- A player joining or leaving the party dismisses every Trust, so that is not a death
+local function note_people(now)
+    local party = windower.ffxi.get_party()
+    if not party then return end
+    local set = {}
+    for i = 0, 5 do
+        local slot = party['p' .. i]
+        if slot and slot.name and not (slot.mob and slot.mob.spawn_type == 14) and not trust_by_name[slot.name:lower()] then
+            set[slot.name] = true
+        end
+    end
+    if people then
+        for n in pairs(set) do if not people[n] then people_changed = now end end
+        for n in pairs(people) do if not set[n] then people_changed = now end end
+    end
+    people = set
+end
+
 local function trust_snapshot(quiet)
     trust_roster = {}
     local names = {}
@@ -67,6 +87,7 @@ end
 local function trust_reset()
     trust_roster = {}
     trust_wait_until = 0
+    people = nil
 end
 
 -- Which spell brings this Trust back: the one you last cast for it, else the newest version you know
@@ -95,13 +116,17 @@ local function trust_resummon(player, buffs, now, allies)
     if player.status == 1 or next(next_hit()) then trust_fight_seen = now end
 
     -- Who is still there? One missing during or just after a fight died; one missing otherwise was dismissed.
+    note_people(now)
     local present = trusts_present()
     for key, t in pairs(trust_roster) do
         local p = present[key]
         if p and (p.hpp or 1) > 0 then
             t.dead = false
         elseif not t.dead then
-            if now - trust_fight_seen < 20 then
+            if now - people_changed < 20 then
+                trust_roster[key] = nil
+                chat(t.name .. ' was dismissed (party members changed) - no longer tracked')
+            elseif now - trust_fight_seen < 20 then
                 t.dead = true
                 t.tries = 0
                 chat(t.name .. ' died - will summon it again after the fight')

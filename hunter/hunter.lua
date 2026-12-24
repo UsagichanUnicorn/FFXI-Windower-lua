@@ -68,6 +68,7 @@ local PARALYZE_BUFF = 4
 local PROVOKE_ID = 35
 local CAST_QUIET = 2.5          -- seconds with no hostile action on us before we start a cast
 local CAST_START_TIMEOUT = 1.5  -- if the game has not confirmed the cast by then, count a failure
+local CAST_STOP_DELAY = 0.15   -- after stopping, wait this long before sending a spell (moving cancels a cast)
 local CAST_PAD = 1.0            -- extra stand-still time on top of the spell's cast time
 local CAST_GAP = 1.5            -- minimum seconds between the end of one cast and the next
 local FAIL_WINDOW = 30          -- this many failures inside this window pauses all casting
@@ -107,6 +108,10 @@ local defaults = {
     assist_warp = true,   -- in assist mode, warp home with the Warp Ring when the party disbands
     assist_follow = true, -- in assist mode, follow the leader between fights
     assist = '',          -- party member whose target we fight instead of picking our own ('' = off)
+    ring_endorsement = false,  -- Capacity Point bonus rings (see //hunter rings): which ones Hunter may use
+    ring_trizek = false,
+    ring_facility = false,
+    ring_capacity = false,
     food = '',            -- food to eat from your inventory whenever the Food effect is gone ('' = off)
     trusts = true,        -- summon a Trust again when it died in a fight (the ones you had summoned when Hunter started)
     nm = '',              -- priority target: this monster is picked ahead of everything else whenever it is up
@@ -1215,10 +1220,19 @@ end
 
 -- Send a spell. `data` is handed back to the module's on_cast_finish when the cast completes.
 function core.cast_spell(sp, target, data, label)
-    local now = os.clock()
-    game_cmd('/ma "' .. sp.en .. '" ' .. target)
-    cast_pending = {id = sp.id, at = now, data = data}
+    -- Walking and casting do not mix: stop moving first, give the game a moment to register it, then send the spell.
+    -- (Without this the character kept running until the next tick, and the cast was cancelled by the movement.)
+    stop_follow()
+    windower.ffxi.run(false)
+    hold_move(nil)
+    local now = os.clock() + CAST_STOP_DELAY
+    local pending = {id = sp.id, at = now, data = data}
+    cast_pending = pending
     cast_until = now + CAST_START_TIMEOUT
+    local cmd = '/ma "' .. sp.en .. '" ' .. target
+    coroutine.schedule(function()
+        if cast_pending == pending then game_cmd(cmd) end   -- not if it was cancelled or hunter stopped meanwhile
+    end, CAST_STOP_DELAY)
     if label then chat(label) end
 end
 
@@ -1368,6 +1382,220 @@ pk.food = function(player, buffs, now)
 end
 
 --------------------------------------------------------------------------
+-- Capacity Point bonus rings
+--------------------------------------------------------------------------
+-- When no capacity point bonus (Commitment / Dedication) is active and nothing is going on, equip the next ring that is
+-- ready in the Ring2 slot, wait out its use delay, use it, and put the ring that was there back. A new bonus replaces
+-- the old one, so nothing is used while one is still active. Order: the two rechargeable rings first (Endorsement +200%,
+-- Trizek +150%, both once every 2 hours), then the rings with limited charges (Facility +150%, Capacity +50%).
+-- The ring numbers (charges, reuse, 5 second use delay) are on bg-wiki. How the game reports charges and reuse comes from
+-- Windower's extdata library; //hunter rings prints what it reports for each ring.
+local RINGS = {
+    {key = 'endorsement', name = 'Endorsement Ring', limited = false},
+    {key = 'trizek', name = 'Trizek Ring', limited = false},
+    {key = 'facility', name = 'Facility Ring', limited = true},
+    {key = 'capacity', name = 'Capacity Ring', limited = true},
+}
+local RING_BAGS = {'inventory', 'wardrobe', 'wardrobe2', 'wardrobe3', 'wardrobe4', 'wardrobe5', 'wardrobe6',
+    'wardrobe7', 'wardrobe8'}   -- the bags an item can be equipped from
+-- Windower's extdata reports the reuse time 5 hours (18000 s) early; other addons add this back (MyHome, a Japanese
+-- Windower guide). I could not confirm it for other time zones, so //hunter rings prints the raw numbers.
+local RING_TIME_FIX = 18000
+local RING_WAIT = 6        -- seconds after equipping before it is used (the ring's use delay is 5)
+local ring = {st = nil, next_check = 0, failed = {}, ids = nil, ext = nil}
+
+local function ring_ext()
+    if ring.ext == nil then
+        local ok, lib = pcall(require, 'extdata')
+        ring.ext = ok and lib or false
+    end
+    return ring.ext or nil
+end
+
+local function ring_buff_ids()
+    if not ring.ids then
+        ring.ids = {}
+        for id, v in pairs(res.buffs) do
+            if v.en == 'Commitment' or v.en == 'Dedication' then ring.ids[v.id or id] = true end
+        end
+    end
+    return ring.ids
+end
+
+local function ring_bonus_active(buffs)
+    for id in pairs(ring_buff_ids()) do
+        if buffs[id] then return true end
+    end
+    return false
+end
+
+-- Where the ring is: bag name, slot index, item table (only bags it can be equipped from)
+local function ring_find(r)
+    r.id = r.id or food_item_id(r.name)
+    if not r.id then return nil end
+    for _, bag in ipairs(RING_BAGS) do
+        local ok, items = pcall(windower.ffxi.get_items, bag)
+        if ok and type(items) == 'table' then
+            for i = 1, (items.max or 80) do
+                local v = items[i]
+                if type(v) == 'table' and v.id == r.id then return bag, i, v end
+            end
+        end
+    end
+    return nil
+end
+
+-- charges left (nil = unknown) and seconds until it can be used again (0 = now) from the extdata library
+local function ring_state(item)
+    local lib = ring_ext()
+    if not lib then return nil, 0, nil end
+    local ok, e = pcall(lib.decode, item)
+    if not ok or type(e) ~= 'table' or e.type ~= 'Enchanted Equipment' then return nil, 0, e end
+    local wait = 0
+    if e.next_use_time then wait = math.max(0, e.next_use_time + RING_TIME_FIX - os.time()) end
+    return e.charges_remaining, wait, e
+end
+
+local function ring_worn()   -- name of what is in the Ring2 slot (nil = empty)
+    local eq = windower.ffxi.get_items('equipment')
+    if not eq or not eq.right_ring or eq.right_ring == 0 then return nil end
+    local it = windower.ffxi.get_items(eq.right_ring_bag, eq.right_ring)
+    local def = it and it.id and res.items[it.id]
+    return def and def.en
+end
+
+local function ring_depleted(r)
+    settings['ring_' .. r.key] = false
+    settings:save()
+    chat(r.name .. ' is out of charges - switched off')
+end
+
+local function ring_finish(now)
+    local st = ring.st
+    ring.st = nil
+    ring.next_check = now + 5
+    if st and st.used and st.r.limited then
+        local _, _, item = ring_find(st.r)
+        if item then
+            local charges = ring_state(item)
+            if charges and charges <= 0 then ring_depleted(st.r) end
+        end
+    end
+end
+
+pk.rings = function(player, buffs, now)
+    local st = ring.st
+    if not st then
+        if now < ring.next_check then return false end
+        ring.next_check = now + 2
+        local any = false
+        for _, r in ipairs(RINGS) do any = any or settings['ring_' .. r.key] end
+        if not any or player.status ~= 0 or cast_busy(now) or ring_bonus_active(buffs) then return false end
+        for _, r in ipairs(RINGS) do
+            if settings['ring_' .. r.key] and now - (ring.failed[r.key] or -1e9) > 600 then
+                local bag, _, item = ring_find(r)
+                if not item then
+                    ring.failed[r.key] = now
+                    chat(r.name .. ': not in your inventory or wardrobes (it cannot be used from a satchel, sack or case)')
+                else
+                    local charges, wait = ring_state(item)
+                    if charges and charges <= 0 then
+                        ring_depleted(r)
+                    elseif wait <= RING_WAIT then
+                        local orig = ring_worn()
+                        ring.st = {r = r, orig = (orig ~= r.name) and orig or nil, at = now, start = now,
+                            stage = (orig == r.name) and 'wait' or 'equip'}
+                        if ring.st.stage == 'equip' then game_cmd('/equip ring2 "' .. r.name .. '"') end
+                        chat('Capacity bonus: using ' .. r.name)
+                        return true
+                    end
+                end
+            end
+        end
+        ring.next_check = now + 30   -- nothing ready: look again in a while
+        return false
+    end
+
+    -- A monster got to us: put the ring back and let go of the rest
+    if (player.status == 1 or last_hurt > st.start) and st.stage ~= 'restore' and st.stage ~= 'restoring' then st.stage, st.at = 'restore', now end
+
+    if st.stage == 'equip' then
+        if ring_worn() == st.r.name then st.stage, st.at = 'wait', now
+        elseif now - st.at > 8 then
+            ring.failed[st.r.key] = now
+            chat(st.r.name .. ' could not be equipped (Ring2 holds: ' .. tostring(ring_worn()) .. ') - will try again later')
+            st.stage = 'restore'
+        end
+    elseif st.stage == 'wait' then
+        if now - st.at >= RING_WAIT then
+            game_cmd('/item "' .. st.r.name .. '" <me>')
+            st.stage, st.at = 'use', now
+        end
+    elseif st.stage == 'use' then
+        if ring_bonus_active(buffs) then
+            st.used = true
+            chat(st.r.name .. ' is active')
+            st.stage = 'restore'
+        elseif now - st.at > 10 then
+            ring.failed[st.r.key] = now
+            chat(st.r.name .. ' did not take effect (recharging?) - will try again later')
+            st.stage = 'restore'
+        end
+    end
+    if st.stage == 'restore' then
+        if st.orig and ring_worn() ~= st.orig then
+            game_cmd('/equip ring2 "' .. st.orig .. '"')
+            st.stage, st.at = 'restoring', now
+        else
+            ring_finish(now)
+            return false
+        end
+    elseif st.stage == 'restoring' then
+        if ring_worn() == st.orig then
+            ring_finish(now)
+            return false
+        elseif now - st.at > 6 then
+            chat('Could not put ' .. tostring(st.orig) .. ' back on - check your ring slot')
+            ring_finish(now)
+            return false
+        end
+    end
+    return true
+end
+
+local function ring_report()
+    local active = ring_bonus_active((function()
+        local b, p = {}, windower.ffxi.get_player()
+        for _, id in ipairs(p and p.buffs or {}) do b[id] = true end
+        return b
+    end)())
+    chat('Capacity bonus is ' .. (active and 'active' or 'not active') .. ' right now')
+    -- every status effect on you with its id, the ones Hunter counts as a capacity bonus marked with *
+    local names = {}
+    local p = windower.ffxi.get_player()
+    for _, id in ipairs(p and p.buffs or {}) do
+        if id and id ~= 255 then
+            local v = res.buffs[id]
+            names[#names + 1] = (ring_buff_ids()[id] and '*' or '') .. (v and v.en or '?') .. ' (' .. id .. ')'
+        end
+    end
+    chat('Status effects: ' .. (#names > 0 and table.concat(names, ', ') or 'none'))
+    for _, r in ipairs(RINGS) do
+        local bag, _, item = ring_find(r)
+        local line = ('%s: %s'):format(r.name, settings['ring_' .. r.key] and 'ON' or 'off')
+        if not item then
+            line = line .. ' - not in inventory or wardrobes'
+        else
+            local charges, wait, e = ring_state(item)
+            line = line .. (' - in %s, charges %s, ready in %ds'):format(bag, tostring(charges), wait)
+            if not e then line = line .. ' (extdata could not read it)'
+            elseif e.next_use_time then line = line .. (' [raw next_use_time %d, now %d]'):format(e.next_use_time, os.time()) end
+        end
+        chat(line)
+    end
+end
+
+--------------------------------------------------------------------------
 -- Job modules
 --------------------------------------------------------------------------
 local loaded_jobs = {}   -- job -> module table (or false when there is no file)
@@ -1475,6 +1703,14 @@ tick = function()
     end
 
     -- Food: eat again when the Food effect has worn off
+    if pk.rings(player, buffs, now) then
+        stop_follow()
+        windower.ffxi.run(false)
+        hold_move(nil)
+        queue(0.5)
+        return
+    end
+
     if pk.food(player, buffs, now) then
         stop_follow()
         windower.ffxi.run(false)
@@ -2114,6 +2350,15 @@ windower.register_event('addon command', function(...)
         else
             chat('Food: ' .. settings.food .. ' (eaten from your inventory whenever the Food effect is gone)')
         end
+    elseif cmd == 'rings' then
+        ring_report()
+    elseif cmd == 'endorsement' or cmd == 'trizek' or cmd == 'facility' or cmd == 'capacity' then
+        local key = 'ring_' .. cmd
+        if args[2] == 'on' then settings[key] = true
+        elseif args[2] == 'off' then settings[key] = false
+        else settings[key] = not settings[key] end
+        settings:save()
+        chat(cmd:sub(1, 1):upper() .. cmd:sub(2) .. ' Ring: ' .. (settings[key] and 'on' or 'off'))
     elseif cmd == 'assistwarp' then
         local a = args[2]
         if a == 'on' then settings.assist_warp = true
@@ -2266,6 +2511,7 @@ windower.register_event('addon command', function(...)
             '//hunter wstp <1000-3000>   TP needed before using a weaponskill',
             '//hunter aeonic <weaponskill>|on|off   without Aftermath Lv.3: hold TP to 3000, use that weaponskill, then back to normal',
             '//hunter food <item>|off   eat this food from your inventory whenever the Food effect wears off',
+            '//hunter endorsement|trizek|facility|capacity [on|off]   use that Capacity Point ring when no bonus is active; //hunter rings shows their state',
             '//hunter assist <name>|off    fight whatever that party member fights instead of picking targets (no walking home either)',
             '//hunter assistwarp [on|off]     in assist mode, warp home with the Warp Ring when the party disbands (default on)',
             '//hunter assistfollow [on|off]   in assist mode, walk toward the leader between fights (default on)',

@@ -22,8 +22,8 @@ local defaults = {
     cure_hpp = 75,        -- start curing under this HP % with a low tier
     cure_big_hpp = 50,    -- under this HP % use the strongest tier
     phalanx = true,
-    enlight = true,       -- old setting, only read once to carry an old "enlight off" over to enlight_tier
-    enlight_tier = '1',   -- '1' (Enlight), '2' (Enlight II) or 'off'
+    enlight = true,       -- old setting, only read once to carry an old "enlight off" over
+    enlight_spell = 'I',  -- 'I' (Enlight), 'II' (Enlight II) or 'off' (words, not digits: a digit gets saved as a number and the settings file then complains)
     reprisal = true,
     sentinel = true,
     mb = true,            -- magic burst Light skillchains with Holy (Holy II after Divine Emblem)
@@ -34,7 +34,7 @@ local defaults = {
 local settings = config.load('data/PLD.xml', defaults)
 local mod = {settings = settings}
 if settings.enlight == false then   -- from before enlight_tier existed
-    settings.enlight_tier = 'off'
+    settings.enlight_spell = 'off'
     settings.enlight = true
     settings:save()
 end
@@ -106,10 +106,10 @@ local function try_buffs(player, buffs, now)
     if player.main_job ~= 'PLD' then return false end   -- Phalanx and Enlight are main job only
     if not core.cast_ok(player, buffs, now, 'PLD') then return false end
     local env
-    local tier = tostring(settings.enlight_tier or '1')
+    local tier = settings.enlight_spell
     local list = {
         {'Phalanx', settings.phalanx},
-        {tier == '2' and 'Enlight II' or 'Enlight', tier == '1' or tier == '2'},
+        {tier == 'II' and 'Enlight II' or 'Enlight', tier == 'I' or tier == 'II'},
         {'Reprisal', settings.reprisal},
     }
     for _, e in ipairs(list) do
@@ -263,16 +263,16 @@ function mod.command(cmd, args)
     elseif cmd == 'reprisal' then flag('reprisal', 'Reprisal', args)
     elseif cmd == 'enlight' then
         local a = args[2]
-        if a == 'on' then a = '1' end
-        if a == '1' or a == '2' or a == 'off' then
-            settings.enlight_tier = a
+        local words = {on = 'I', ['1'] = 'I', ['2'] = 'II', off = 'off'}
+        if words[a] then
+            settings.enlight_spell = words[a]
             settings:save()
         elseif a ~= nil then
             chat('Usage: enlight [1|2|off]   (1 = Enlight, 2 = Enlight II)')
             return true
         end
-        local t = tostring(settings.enlight_tier or '1')
-        chat('Enlight: ' .. (t == '2' and 'Enlight II' or t == 'off' and 'off' or 'Enlight'))
+        local t = settings.enlight_spell
+        chat('Enlight: ' .. (t == 'II' and 'Enlight II' or t == 'off' and 'off' or 'Enlight'))
     elseif cmd == 'pldmb' then
         flag('mb', 'PLD magic burst', args)
         mb_pending = nil
@@ -309,7 +309,7 @@ end
 function mod.show(say, onoff)
     say(('PLD: cure %s (under %d%%, strongest under %d%%)   Phalanx %s   Enlight %s   Reprisal %s   Sentinel %s'):format(
         onoff(settings.cure), settings.cure_hpp or 75, settings.cure_big_hpp or 50,
-        onoff(settings.phalanx), (tostring(settings.enlight_tier or '1') == '2' and 'II' or tostring(settings.enlight_tier or '1') == 'off' and 'off' or 'I'),
+        onoff(settings.phalanx), (settings.enlight_spell == 'II' and 'II' or settings.enlight_spell == 'off' and 'off' or 'I'),
         onoff(settings.reprisal), onoff(settings.sentinel)))
     say('PLD Flash at the start of a fight: ' .. onoff(settings.flash))
     say(('PLD magic burst (Light chains): %s   Divine Emblem + Holy II: %s   delay %.1fs'):format(
