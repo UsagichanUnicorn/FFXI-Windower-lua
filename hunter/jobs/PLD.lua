@@ -6,6 +6,8 @@
 --   Phalanx    kept up (PLD main only, level 77; lasts 180 seconds)
 --   Enlight    kept up (PLD main only, level 85; lasts 3 minutes). enlight 1|2|off picks Enlight or Enlight II.
 --   Crusade    kept up (PLD main only, level 88; 18 MP, lasts 5 minutes, gives Enmity +30)
+--   Shield Bash  used the moment your target starts a TP move ("readies" an ability), if it is ready (PLD level 15;
+--              needs a shield; the stun does not always land)
 --   Reprisal   kept up (PLD main only, level 61; 1 minute, 3 minute recast, so it is up about a third of the time)
 --   Flash      cast once on each new target when the fight starts (PLD level 37, 25 MP, range 20')
 --   Magic burst  Light / Radiance skillchains on the hunt target are burst with Holy; with Divine Emblem ready,
@@ -27,6 +29,7 @@ local defaults = {
     enlight_spell = 'I',  -- 'I' (Enlight), 'II' (Enlight II) or 'off' (words, not digits: a digit gets saved as a number and the settings file then complains)
     reprisal = true,
     crusade = true,
+    bash = true,          -- Shield Bash when the target readies a TP move
     sentinel = true,
     mb = true,            -- magic burst Light skillchains with Holy (Holy II after Divine Emblem)
     mb_delay = 1.5,       -- seconds to wait after the chain forms before bursting
@@ -41,7 +44,7 @@ if settings.enlight == false then   -- from before enlight_tier existed
     settings:save()
 end
 
-core.register_ja_names({'Sentinel', 'Divine Emblem'})
+core.register_ja_names({'Sentinel', 'Divine Emblem', 'Shield Bash'})
 local RC = core.RC
 
 local LOW_TIERS = {'Cure II', 'Cure'}                          -- when only a little HP is missing
@@ -49,6 +52,7 @@ local BIG_TIERS = {'Cure IV', 'Cure III', 'Cure II', 'Cure'}   -- under cure_big
 local RECAST_AFTER = 150   -- seconds before Phalanx / Enlight are recast, whatever the buff list says (both last 180)
 
 local SPELL, SENTINEL_ID, EMBLEM_ID, EMBLEM_BUFF, BUFF_IDS = {}, nil, nil, nil, {}
+local BASH_ID, bash_at = nil, 0
 pcall(function()
     local wanted = {['Phalanx'] = true, ['Enlight'] = true, ['Enlight II'] = true, ['Flash'] = true, ['Reprisal'] = true, ['Crusade'] = true, ['Holy'] = true, ['Holy II'] = true}
     for _, n in ipairs(LOW_TIERS) do wanted[n] = true end
@@ -62,6 +66,7 @@ pcall(function()
     for id, v in pairs(res.job_abilities) do
         if v.en == 'Sentinel' then SENTINEL_ID = v.id or id end
         if v.en == 'Divine Emblem' then EMBLEM_ID = v.id or id end
+        if v.en == 'Shield Bash' then BASH_ID = v.id or id end
     end
     -- The game has other buffs with the same name as some of these, so every buff called "Phalanx" or "Enlight" counts
     for id, v in pairs(res.buffs) do
@@ -150,8 +155,29 @@ local function pld_main()
     return p and p.main_job == 'PLD'
 end
 
+-- The target starts a TP move: Shield Bash right away (an instant ability, so it can land before the move goes off).
+-- Category 7 is "begin weapon skill or TP move"; 28787 is the value the game uses for "interrupted" with spells.
+local function try_bash(act, hunt)
+    if not settings.bash or act.category ~= 7 or act.param == 28787 then return end
+    if act.actor_id ~= hunt.id then return end
+    local now = os.clock()
+    if now - bash_at < 2 then return end
+    local p = windower.ffxi.get_player()
+    if not p or p.status ~= 1 or core.cast_busy(now) then return end
+    if p.main_job ~= 'PLD' and not (p.sub_job == 'PLD' and (p.sub_job_level or 0) >= 15) then return end
+    if not core.RC['Shield Bash'] or (BASH_ID and not core.knows_ja(BASH_ID)) then return end
+    local rc = windower.ffxi.get_ability_recasts()
+    if not rc or rc[core.RC['Shield Bash']] ~= 0 then return end
+    if core.dist(hunt) > 8 then return end
+    bash_at = now
+    core.game_cmd('/ja "Shield Bash" <t>')
+    core.set_last_ja(now)
+    chat('Shield Bash on the ability it is readying')
+end
+
 function mod.on_action(act)
     local hunt = core.hunt()
+    if hunt then try_bash(act, hunt) end
     if not settings.mb or not hunt or not pld_main() then return false end
     for _, tg in ipairs(act.targets or {}) do
         if tg.id == hunt.id then
@@ -265,6 +291,7 @@ function mod.command(cmd, args)
     elseif cmd == 'phalanx' then flag('phalanx', 'Phalanx', args)
     elseif cmd == 'reprisal' then flag('reprisal', 'Reprisal', args)
     elseif cmd == 'crusade' then flag('crusade', 'Crusade', args)
+    elseif cmd == 'bash' then flag('bash', 'Shield Bash on readied abilities', args)
     elseif cmd == 'enlight' then
         local a = args[2]
         local words = {on = 'I', ['1'] = 'I', ['2'] = 'II', off = 'off'}
@@ -327,6 +354,7 @@ mod.help = {
     '//hunter enlight [1|2|off]   PLD: keep Enlight (1) or Enlight II (2) up (PLD main)',
     '//hunter reprisal [on|off]   PLD: keep Reprisal up (PLD main)',
     '//hunter crusade [on|off]   PLD: keep Crusade up (PLD main, level 88)',
+    '//hunter bash [on|off]   PLD: Shield Bash when the target readies an ability (default on)',
     '//hunter pldmb [on|off]   PLD: burst Light skillchains with Holy (Holy II after Divine Emblem)',
     '//hunter pldemblem [on|off]   PLD: use Divine Emblem + Holy II for the burst when it is ready',
     '//hunter pldmbdelay <sec>   PLD: wait after the chain forms before bursting (default 1.5)',

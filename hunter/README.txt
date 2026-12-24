@@ -413,6 +413,9 @@ PLD  Paladin  (basic; works on yourself only)
   //hunter enlight [1|2|off]         Enlight, Enlight II, or neither (default 1)
   //hunter reprisal [on|off]         //hunter crusade [on|off]         //hunter sentinel [on|off]
   //hunter flash [on|off]
+  //hunter bash [on|off]            default on. When your target starts a TP move ("readies" an ability), Hunter uses
+                                    Shield Bash at once if it is ready (PLD main, or PLD sub at level 15+; needs a shield;
+                                    the stun is not guaranteed). Only the target Hunter is fighting counts.
   //hunter pldmb [on|off]           burst Light skillchains (Light and Radiance) with Holy (PLD main only)
   //hunter pldemblem [on|off]        when Divine Emblem is ready, use it and burst with Holy II instead
   //hunter pldmbdelay <sec>          wait after the chain forms before bursting (default 1.5)
