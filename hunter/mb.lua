@@ -95,13 +95,45 @@ function M.busy()
     return pending ~= nil or follow ~= nil
 end
 
--- Which job's spec bursts right now: the main job's if it has one, else the sub job's (unless that is main-only)
+-- For a combination with no burst of its own (WHM/SCH, BLM, WHM/BLM...): the plain elemental spells, whichever of the
+-- two jobs can cast them. Only used when at least one of those spells can be cast (checked a few times a minute).
+local GENERIC = {pick = nil}   -- pick is set below, once nuke_picker exists
+local generic_cache = {key = '', at = -1e9, ok = false}
+local function generic_ok(player)
+    local now = os.clock()
+    local key = table.concat({tostring(player.main_job), tostring(player.main_job_level), tostring(player.sub_job),
+                              tostring(player.sub_job_level)}, ':')
+    if key == generic_cache.key and now - generic_cache.at < 15 then return generic_cache.ok end
+    generic_cache.key, generic_cache.at, generic_cache.ok = key, now, false
+    local env = core.spell_env(player)
+    if not env then generic_cache.at = -1e9 return false end
+    -- MP and recast do not matter here, only whether the spell can be cast at all
+    local free = {known = env.known, mp = 1e9, recasts = setmetatable({}, {__index = function() return 0 end})}
+    for _, el in ipairs(MB_ORDER) do
+        for t = 1, 5 do
+            local name = M.standard_names(el, t)
+            local sp = name and spell_by_name(name)
+            if sp and free.known[sp.id] and core.usable(free, player, sp) then generic_cache.ok = true return true end
+        end
+    end
+    return false
+end
+
+-- Which job's spec bursts right now: the main job's if it has one, else the sub job's (unless that is main-only),
+-- else the plain elemental spells if either job can cast them
 local function active(player)
     if not player then return nil end
     local sp = specs[player.main_job]
-    if sp and not core.job_off(player.main_job) then return sp, player.main_job, true end
+    if sp then
+        if core.job_off(player.main_job) then return nil end
+        return sp, player.main_job, true
+    end
     sp = specs[player.sub_job]
-    if sp and not sp.main_only and not core.job_off(player.sub_job) then return sp, player.sub_job, false end
+    if sp and not sp.main_only then
+        if core.job_off(player.sub_job) then return nil end
+        return sp, player.sub_job, false
+    end
+    if generic_ok(player) then return GENERIC, player.main_job, false end
     return nil
 end
 
@@ -152,6 +184,7 @@ function M.standard_names(el, tier)
     local base = STANDARD[el]
     return base and NUMERALS[tier] and (base .. NUMERALS[tier]) or nil
 end
+GENERIC.pick = M.nuke_picker{name = M.standard_names, top = 5}
 
 --------------------------------------------------------------------------
 -- Skillchain detection
@@ -287,6 +320,11 @@ function M.first(player, mob, buffs, now)
         end,
     }
     local act = spec.pick(ctx)
+    if not act and spec ~= GENERIC and generic_ok(player) then
+        -- the job's own burst has nothing (for example NIN with a BLM sub job): the plain elemental spells of either job
+        ctx.usable = function(sp) return sp and core.usable(env, player, sp) end
+        act = GENERIC.pick(ctx)
+    end
     if not act then
         mbd('nothing castable for ' .. p.prop)
         return false
@@ -406,14 +444,15 @@ function M.command(cmd, args)
 end
 
 function M.show(say, onoff)
-    local _, job = active(windower.ffxi.get_player())
+    local spec, job = active(windower.ffxi.get_player())
+    if spec == GENERIC then job = 'plain elemental spells' end
     say(('Magic burst: %s (as %s)   spells up to tier %d   delay %.1fs   only the biggest chains under %d%% MP   stops under %d%% MP, resumes at %d%%'):format(
         onoff(settings.mb), job or 'no job', tonumber(settings.mb_tier) or 4, tonumber(settings.mb_delay) or 1.5,
         settings.mb_mpp or 50, tonumber(settings.mb_stop) or 25, tonumber(settings.mb_resume) or 75))
 end
 
 M.help = {
-    '//hunter mb [on|off]   magic burst the skillchains on the target (any job that has a burst: RDM, SCH, DRK, NIN, PLD)',
+    '//hunter mb [on|off]   magic burst the skillchains on the target (RDM, SCH, DRK, NIN, PLD, and any job whose main or sub job can cast elemental magic)',
     '//hunter mbtier <1|2|3|4|5>   the highest spell tier to use (default 4); at 2 the tier 1 spell follows right after',
     '//hunter mbdelay <seconds>   wait this long after a skillchain forms before bursting (default 1.5)',
     '//hunter mbstop <percent>   magic burst stops under this MP % (default 25)',
