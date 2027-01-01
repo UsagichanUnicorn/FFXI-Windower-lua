@@ -183,6 +183,7 @@ local function set_value(section, key, text)
     end
     r.settings[key] = v
     r.settings:save()
+    if ctx.on_change then pcall(ctx.on_change, section, key, v) end   -- same follow-up as the command would do
     return true, v
 end
 

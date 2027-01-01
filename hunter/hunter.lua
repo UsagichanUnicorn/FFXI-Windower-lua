@@ -2773,6 +2773,14 @@ do
     if chunk then ok, g = pcall(chunk, core, {
         settings = settings, chat = chat, config_reg = config_reg,
         get_mods = function() return mods end,
+        -- A few settings are also kept in a prepared form or tied to the current hunt; the commands refresh those
+        -- after changing the setting, so the web GUI has to do the same
+        on_change = function(section, key)
+            if section ~= 'core' then return end
+            if key == 'target' then refresh_filter() clear_hunt()
+            elseif key == 'chain' or key == 'chain_name' then chain_pending = nil
+            elseif key == 'nm' then nm_alerted = nil end
+        end,
         get_status = function()
             return {running = running, lock = hunt and hunt.name or '', jobs = job_names(),
                     filter = settings.target, ws = settings.weaponskill}

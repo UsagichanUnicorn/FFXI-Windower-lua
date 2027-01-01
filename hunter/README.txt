@@ -114,13 +114,18 @@ Movement notes
   the log.
 
 
-MAGIC BURST (RDM, SCH, DRK, NIN and PLD; RUN has its own, see below)
+MAGIC BURST (any job whose main or sub job can cast elemental magic; RUN has its own, see below)
   One engine (mb.lua) does the bursting for every job, so there is one set of commands. When a skillchain forms
   on the monster you are fighting, it waits mbdelay, then casts a spell that bursts it. The job files only say
   which spell to use:
     RDM, SCH   Fire / Blizzard / Aero / Stone / Thunder / Water, the best tier you can cast up to mbtier
                (SCH main only; RDM main or sub)
     DRK        the same, tier I to III (DRK main only)
+    any other   If your main job has no burst of its own (WHM, BLM, ...), or its own burst has nothing it can cast
+               (NIN with a BLM sub job), the same Fire / Blizzard / Aero / Stone / Thunder / Water spells are used
+               when either job can cast them: WHM/SCH, WHM/BLM, BLM/WHM and so on. A sub job only gets spells up to
+               its own level (half your level). With no job able to cast them, Hunter does nothing and does not
+               even report the skillchains.
     NIN        Katon / Hyoton / Huton / Doton / Raiton / Suiton: San (NIN main only), then Ni, then Ichi.
                It uses ninja tools and MP and only fires within 16 yalms
     PLD        Light and Radiance chains only: Holy, or Divine Emblem then Holy II (PLD main only).
@@ -512,9 +517,9 @@ WEB GUI
     - Output: a live copy of every line Hunter shows in its on-screen window (the last 500), with a command box
       that runs //hunter <command>, and Start / Stop buttons at the top.
   Notes:
-    - The GUI sets the value directly. Some //hunter commands also check the value or do something extra, so if a
-      setting seems off, use its command. The command box sends any //hunter command except "gui" and cannot chain
-      commands (no ; or line breaks).
+    - The GUI sets the value directly, and does the follow-up the command does for the name filter (target), chain and nm.
+      Some other //hunter commands also check the value or do something extra, so if a setting seems off, use its
+      command. The command box sends any //hunter command except "gui" and cannot chain commands (no ; or line breaks).
     - Safety: only requests from this computer are answered; every request needs the secret in the address, and the
       Host / Origin headers are checked, so another web page cannot use it. The secret is kept in data/settings.xml
       (gui_token), so the address stays the same next time. Do not post the address. The server is off until you turn
