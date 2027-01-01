@@ -31,8 +31,6 @@ local defaults = {
     crusade = true,
     bash = true,          -- Shield Bash when the target readies a TP move
     sentinel = true,
-    mb = true,            -- magic burst Light skillchains with Holy (Holy II after Divine Emblem)
-    mb_delay = 1.5,       -- seconds to wait after the chain forms before bursting
     emblem = true,        -- use Divine Emblem + Holy II for the burst when Divine Emblem is ready
     flash = true,         -- Flash on each new target at the start of the fight
 }
@@ -145,19 +143,36 @@ function mod.on_cast_finish(id)
     end
 end
 
--- Magic burst: a Light (or Radiance) skillchain on the hunt target is burst with Holy. If Divine Emblem is
--- ready (and Holy II is castable) Divine Emblem is used first and Holy II is cast instead.
-if SPELL['Holy'] then core.no_backoff[SPELL['Holy'].id] = true end        -- a missed burst is just missed
-if SPELL['Holy II'] then core.no_backoff[SPELL['Holy II'].id] = true end
-local MB_START_WITHIN = 5      -- seconds after the chain forms that a cast may still be started
+-- Magic burst (the engine is in mb.lua, //hunter mb): a Light (or Radiance) skillchain on the hunt target is burst with
+-- Holy. If Divine Emblem is ready (and Holy II is castable) Divine Emblem is used first and Holy II is cast instead.
+-- PLD bursts as main job only.
 local LIGHT = {Light = true, Radiance = true}
-local mb_pending = nil         -- {prop=, at=}
 local emblem_at = nil          -- when we used Divine Emblem for a burst (covers a buff id we could not look up)
 
-local function pld_main()
-    local p = windower.ffxi.get_player()
-    return p and p.main_job == 'PLD'
-end
+core.mb.register('PLD', {main_only = true, pick = function(ctx)
+    if not LIGHT[ctx.prop] then return nil end
+    local player, buffs, now = ctx.player, ctx.buffs, ctx.now
+    local holy, holy2 = SPELL['Holy'], SPELL['Holy II']
+    local can2 = holy2 and ctx.usable(holy2)
+    local emblem_up = (EMBLEM_BUFF and buffs[EMBLEM_BUFF])
+        or (not EMBLEM_BUFF and emblem_at and now - emblem_at < 55)
+    if emblem_up and can2 then
+        emblem_at = nil
+        return {spell = holy2, label = 'Burst ' .. ctx.prop .. ' with Holy II'}
+    end
+    if settings.emblem and can2 and EMBLEM_ID and core.RC['Divine Emblem'] and core.knows_ja(EMBLEM_ID) then
+        if emblem_at and now - emblem_at < 2.0 then return nil end    -- just used it: wait for the buff to show
+        local rc = windower.ffxi.get_ability_recasts()
+        if rc and rc[core.RC['Divine Emblem']] == 0 then
+            emblem_at = now
+            return {ja = 'Divine Emblem', label = 'Divine Emblem for the burst'}
+        end
+    end
+    if holy and ctx.usable(holy) then
+        return {spell = holy, label = 'Burst ' .. ctx.prop .. ' with Holy'}
+    end
+    return nil
+end})
 
 -- The target starts a TP move: Shield Bash right away (an instant ability, so it can land before the move goes off).
 -- Category 7 is "begin weapon skill or TP move"; 28787 is the value the game uses for "interrupted" with spells.
@@ -182,77 +197,15 @@ end
 function mod.on_action(act)
     local hunt = core.hunt()
     if hunt then try_bash(act, hunt) end
-    if not settings.mb or not hunt or not pld_main() then return false end
-    for _, tg in ipairs(act.targets or {}) do
-        if tg.id == hunt.id then
-            for _, a in ipairs(tg.actions or {}) do
-                local m = a.add_effect_message
-                if m and m ~= 0 and ((m >= 288 and m <= 302) or (m >= 385 and m <= 398)) then
-                    local text = res.action_messages[m] and res.action_messages[m].en or ''
-                    for _, n in ipairs(core.SC_NAMES) do
-                        if text:find(n, 1, true) then
-                            local now = os.clock()
-                            if LIGHT[n] and not (mb_pending and now - mb_pending.at < 1.5) then
-                                mb_pending = {prop = n, at = now}
-                                chat('Skillchain: ' .. n)
-                            end
-                            return false
-                        end
-                    end
-                end
-            end
-        end
-    end
     return false
 end
 
-local function try_mb(player, buffs, now)
-    local p = mb_pending
-    if not p then return false end
-    if not settings.mb or player.main_job ~= 'PLD' or now - p.at > MB_START_WITHIN then
-        mb_pending = nil
-        return false
-    end
-    if now - p.at < (tonumber(settings.mb_delay) or 1.5) then return false end
-    if core.cast_busy(now) or buffs[core.BUFF.Silence] then return false end
-    if now - core.get_last_ws() < 2.0 or now - core.get_last_ja() < 1.0 then return false end
-    local env = core.spell_env(player)
-    if not env then return false end
-    local holy, holy2 = SPELL['Holy'], SPELL['Holy II']
-    local can2 = holy2 and core.usable(env, player, holy2)
-
-    local emblem_up = (EMBLEM_BUFF and buffs[EMBLEM_BUFF])
-        or (not EMBLEM_BUFF and emblem_at and now - emblem_at < 55)
-    if emblem_up and can2 then
-        mb_pending, emblem_at = nil, nil
-        core.cast_spell(holy2, '<t>', nil, 'Burst ' .. p.prop .. ' with Holy II')
-        return true
-    end
-    if settings.emblem and can2 and EMBLEM_ID and core.RC['Divine Emblem'] and core.knows_ja(EMBLEM_ID) then
-        if emblem_at and now - emblem_at < 2.0 then return false end    -- just used it: wait for the buff to show
-        local rc = windower.ffxi.get_ability_recasts()
-        if rc and rc[core.RC['Divine Emblem']] == 0 then
-            emblem_at = now
-            core.game_cmd('/ja "Divine Emblem" <me>')
-            core.set_last_ja(now)
-            chat('Divine Emblem for the burst')
-            return true
-        end
-    end
-    if holy and core.usable(env, player, holy) then
-        mb_pending = nil
-        core.cast_spell(holy, '<t>', nil, 'Burst ' .. p.prop .. ' with Holy')
-        return true
-    end
-    return false
-end
-
-function mod.reset() mb_pending, emblem_at = nil, nil end
+function mod.reset() emblem_at = nil end
 
 -- Flash once per target, at the start of the fight (a resist is not retried; the next mob gets its own)
 local flashed = nil
 local function try_flash(player, mob, buffs, now)
-    if not settings.flash or not mob or not mob.id or flashed == mob.id or mb_pending then return false end
+    if not settings.flash or not mob or not mob.id or flashed == mob.id or core.mb.busy() then return false end
     local sp = SPELL['Flash']
     if not sp or not core.cast_ok(player, buffs, now, 'PLD', {urgent = true}) then return false end
     if core.dist(mob) > 20 then return false end   -- range is 20'
@@ -265,7 +218,7 @@ end
 
 -- In melee, first priority: do not die, then Flash a new target
 function mod.first(player, mob, buffs, now)
-    return try_cure(player, buffs, now) or try_mb(player, buffs, now) or try_flash(player, mob, buffs, now)
+    return try_cure(player, buffs, now) or try_flash(player, mob, buffs, now)
 end
 
 function mod.idle(player, mob, buffs, now)
@@ -308,21 +261,7 @@ function mod.command(cmd, args)
         end
         local t = settings.enlight_spell
         chat('Enlight: ' .. (t == 'II' and 'Enlight II' or t == 'off' and 'off' or 'Enlight'))
-    elseif cmd == 'pldmb' then
-        flag('mb', 'PLD magic burst', args)
-        mb_pending = nil
-        if not pld_main() then chat('(magic burst only runs when PLD is your main job)') end
     elseif cmd == 'pldemblem' then flag('emblem', 'Divine Emblem for the burst', args)
-    elseif cmd == 'pldmbdelay' then
-        local n = tonumber(args[2])
-        if n and n >= 0 and n <= 4 then
-            settings.mb_delay = n
-            settings:save()
-        elseif args[2] ~= nil then
-            chat('Usage: pldmbdelay <seconds 0-4>')
-            return true
-        end
-        chat(('PLD magic burst delay: %.1fs after the skillchain forms'):format(tonumber(settings.mb_delay) or 1.5))
     elseif cmd == 'flash' then flag('flash', 'Flash', args)
     elseif cmd == 'sentinel' then flag('sentinel', 'Sentinel', args)
     elseif cmd == 'curehpp' then
@@ -347,8 +286,7 @@ function mod.show(say, onoff)
         onoff(settings.phalanx), (settings.enlight_spell == 'II' and 'II' or settings.enlight_spell == 'off' and 'off' or 'I'),
         onoff(settings.crusade), onoff(settings.reprisal), onoff(settings.sentinel)))
     say('PLD Flash at the start of a fight: ' .. onoff(settings.flash))
-    say(('PLD magic burst (Light chains): %s   Divine Emblem + Holy II: %s   delay %.1fs'):format(
-        onoff(settings.mb), onoff(settings.emblem), tonumber(settings.mb_delay) or 1.5))
+    say('PLD magic burst (Light chains, see //hunter mb): Divine Emblem + Holy II: ' .. onoff(settings.emblem))
 end
 
 mod.help = {
@@ -359,9 +297,7 @@ mod.help = {
     '//hunter reprisal [on|off]   PLD: keep Reprisal up (PLD main)',
     '//hunter crusade [on|off]   PLD: keep Crusade up (PLD main, level 88)',
     '//hunter bash [on|off]   PLD: Shield Bash when the target readies an ability (default on)',
-    '//hunter pldmb [on|off]   PLD: burst Light skillchains with Holy (Holy II after Divine Emblem)',
-    '//hunter pldemblem [on|off]   PLD: use Divine Emblem + Holy II for the burst when it is ready',
-    '//hunter pldmbdelay <sec>   PLD: wait after the chain forms before bursting (default 1.5)',
+    '//hunter pldemblem [on|off]   PLD: use Divine Emblem + Holy II for the magic burst when it is ready',
     '//hunter flash [on|off]   PLD: Flash each new target at the start of the fight',
     '//hunter sentinel [on|off]   PLD: use Sentinel whenever it is ready in a fight',
 }

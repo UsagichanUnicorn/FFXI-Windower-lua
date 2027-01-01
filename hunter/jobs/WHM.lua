@@ -92,7 +92,7 @@ end
 
 local function try_buffs(player, buffs, now)
     if not core.cast_ok(player, buffs, now, 'WHM') then return false end
-    if settings.solace and BUFF['Afflatus Solace'] and not buffs[BUFF['Afflatus Solace']] and core.has_job(player, 'WHM') then
+    if settings.solace and BUFF['Afflatus Solace'] and not buffs[BUFF['Afflatus Solace']] and player.main_job == 'WHM' then   -- Afflatus Solace only works with WHM as the main job
         local ar = windower.ffxi.get_ability_recasts()
         local rid = core.RC['Afflatus Solace']
         if ar and rid and ar[rid] == 0 then

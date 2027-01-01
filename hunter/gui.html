@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hunter</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #14161a; --panel: #1c1f25; --panel2: #23272f; --line: #2e333d;
+    --text: #d8dde6; --dim: #8a93a3; --accent: #5aa9e6; --good: #4cc38a; --bad: #e5645a; --warn: #e0b34a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
+  .pill { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
+  .pill.on { color: var(--good); border-color: var(--good); }
+  .pill.off { color: var(--dim); }
+  .pill.bad { color: var(--bad); border-color: var(--bad); }
+  .meta { color: var(--dim); }
+  .meta b { color: var(--text); font-weight: 600; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 14px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.go { border-color: var(--good); color: var(--good); }
+  button.halt { border-color: var(--bad); color: var(--bad); }
+  .spacer { flex: 1; }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(340px, 1fr) minmax(340px, 1fr); gap: 12px; padding: 12px 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-auto-rows: 70vh; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; min-height: 0; }
+  .card > h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+  .card > h2 input[type=search] { margin-left: auto; }
+  .body { overflow: auto; min-height: 0; padding: 8px 12px; flex: 1; }
+  input[type=text], input[type=number], input[type=search] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 8px; font: inherit; }
+  input:focus { outline: none; border-color: var(--accent); }
+  details { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; background: var(--panel2); }
+  summary { cursor: pointer; padding: 7px 10px; font-weight: 600; }
+  .row { display: grid; grid-template-columns: minmax(120px, 190px) minmax(110px, 170px) 1fr; gap: 6px 12px; align-items: start; padding: 6px 10px; border-top: 1px solid var(--line); }
+  .row .k { font-family: Consolas, monospace; font-size: 13px; padding-top: 4px; word-break: break-all; }
+  .row .h { color: var(--dim); font-size: 12px; padding-top: 4px; }
+  .row input[type=text], .row input[type=number], .row select { width: 100%; }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; }
+  select:focus { outline: none; border-color: var(--accent); }
+  .row input[type=checkbox] { width: 18px; height: 18px; margin-top: 4px; accent-color: var(--accent); }
+  .row.saved { animation: flash 1s; }
+  .row.err { background: rgba(229,100,90,.18); }
+  @keyframes flash { from { background: rgba(76,195,138,.30); } to { background: transparent; } }
+  #log { font: 12.5px/1.45 Consolas, "Courier New", monospace; white-space: pre-wrap; word-break: break-word; }
+  #log div { padding: 1px 0; }
+  #log .t { color: var(--dim); margin-right: 8px; }
+  .tools { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .tools input[type=text] { flex: 1; min-width: 140px; }
+  .tools label { color: var(--dim); font-size: 12px; }
+  .note { color: var(--dim); font-size: 12px; padding: 4px 2px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hunter</h1>
+  <span id="run" class="pill off">...</span>
+  <span class="meta">Jobs <b id="jobs">-</b></span>
+  <span class="meta">Lock <b id="lock">-</b></span>
+  <span class="meta">Filter <b id="filter">-</b></span>
+  <span class="meta">WS <b id="ws">-</b></span>
+  <span class="spacer"></span>
+  <button class="go" id="start">Start</button>
+  <button class="halt" id="stop">Stop</button>
+  <span id="conn" class="pill bad">connecting</span>
+</header>
+<main>
+  <section class="card">
+    <h2>Settings <input type="search" id="find" placeholder="find a setting"></h2>
+    <div class="body" id="settings"><div class="note">Loading...</div></div>
+  </section>
+  <section class="card">
+    <h2>Output <label style="margin-left:auto;text-transform:none;letter-spacing:0"><input type="checkbox" id="follow" checked> follow</label> <button id="clear" style="padding:2px 10px">Clear</button></h2>
+    <div class="body" id="logbox"><div id="log"></div></div>
+    <form class="tools" id="cmdform">
+      <label for="cmd">//hunter</label>
+      <input type="text" id="cmd" placeholder="command, e.g. target crab   (//hunter help shows them all)" autocomplete="off">
+      <button type="submit">Send</button>
+    </form>
+  </section>
+</main>
+<script>
+"use strict";
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const $ = id => document.getElementById(id);
+let lastId = 0, failures = 0, settingsData = [];
+
+async function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({ 'X-Token': TOKEN }, opts.headers || {});
+  const r = await fetch(path, opts);
+  return r.json();
+}
+function post(path, fields) {
+  const body = new URLSearchParams(fields).toString();
+  return api(path, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+}
+
+/* ---------- status + output ---------- */
+function addLog(entries) {
+  const box = $('logbox'), log = $('log');
+  const stick = $('follow').checked;
+  for (const e of entries) {
+    const d = document.createElement('div');
+    const t = document.createElement('span');
+    t.className = 't'; t.textContent = e.t;
+    d.appendChild(t); d.appendChild(document.createTextNode(e.text));
+    log.appendChild(d);
+  }
+  while (log.childNodes.length > 600) log.removeChild(log.firstChild);
+  if (stick && entries.length) box.scrollTop = box.scrollHeight;
+}
+
+async function pollState() {
+  try {
+    const s = await api('/api/state?since=' + lastId);
+    if (!s.ok) throw new Error('bad state');
+    failures = 0;
+    $('conn').textContent = 'connected'; $('conn').className = 'pill on';
+    $('run').textContent = s.running ? 'RUNNING' : 'stopped';
+    $('run').className = 'pill ' + (s.running ? 'on' : 'off');
+    $('jobs').textContent = s.jobs || '-';
+    $('lock').textContent = s.lock || 'none';
+    $('filter').textContent = s.filter || 'any';
+    $('ws').textContent = s.ws || '-';
+    if (s.last < lastId) { $('log').textContent = ''; }   // hunter was reloaded
+    addLog(s.log);
+    lastId = s.last;
+    if (s.jobs !== pollState.jobs) { pollState.jobs = s.jobs; loadSettings(true); }   // job change: different settings
+  } catch (e) {
+    failures++;
+    $('conn').textContent = failures > 2 ? 'disconnected' : 'connecting';
+    $('conn').className = 'pill bad';
+  }
+}
+
+/* ---------- settings ---------- */
+function editing() {
+  const a = document.activeElement;
+  return a && $('settings').contains(a) && (a.tagName === 'SELECT' || (a.tagName === 'INPUT' && a.type !== 'checkbox'));
+}
+
+function makeRow(section, it) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.dataset.key = it.key;
+  const k = document.createElement('div'); k.className = 'k'; k.textContent = it.key;
+  const c = document.createElement('div');
+  let input;
+  if (it.type === 'boolean') {
+    input = document.createElement('input'); input.type = 'checkbox'; input.checked = !!it.value;
+    input.addEventListener('change', () => save(row, section.id, it.key, String(input.checked)));
+  } else if (it.options) {
+    input = document.createElement('select');
+    const list = it.options.slice();
+    const cur = String(it.value);
+    const same = list.find(o => o.toLowerCase() === cur.toLowerCase());   // typed by command in another case
+    if (same !== undefined) it.value = same; else list.push(cur);          // keep a value that is not in the list (edited by hand)
+    for (const o of list) {
+      const opt = document.createElement('option');
+      opt.value = o; opt.textContent = o === '' ? 'off' : o;
+      input.appendChild(opt);
+    }
+    input.value = it.value;
+    input.addEventListener('change', () => save(row, section.id, it.key, input.value));
+  } else {
+    input = document.createElement('input');
+    input.type = it.type === 'number' ? 'number' : 'text';
+    if (it.type === 'number') input.step = 'any';
+    input.value = it.value;
+    input.addEventListener('change', () => save(row, section.id, it.key, input.value));
+    input.addEventListener('keydown', ev => { if (ev.key === 'Enter') input.blur(); });
+  }
+  c.appendChild(input);
+  const h = document.createElement('div'); h.className = 'h'; h.textContent = it.help;
+  row.appendChild(k); row.appendChild(c); row.appendChild(h);
+  return row;
+}
+
+async function save(row, sectionId, key, value) {
+  row.classList.remove('saved', 'err');
+  try {
+    const r = await post('/api/set', { section: sectionId, key, value });
+    if (r.ok) { void row.offsetWidth; row.classList.add('saved'); }
+    else { row.classList.add('err'); row.title = r.error || 'rejected'; }
+  } catch (e) { row.classList.add('err'); row.title = 'could not reach hunter'; }
+}
+
+function renderSettings() {
+  const root = $('settings');
+  const open = new Set([...root.querySelectorAll('details[open]')].map(d => d.dataset.id));
+  const first = root.children.length === 0 || root.querySelector('.note');
+  const top = $('settings').scrollTop;
+  root.textContent = '';
+  for (const s of settingsData) {
+    const d = document.createElement('details');
+    d.dataset.id = s.id;
+    if (first ? s === settingsData[0] || settingsData.length <= 2 : open.has(s.id)) d.open = true;
+    const sum = document.createElement('summary'); sum.textContent = s.title + '  (' + s.items.length + ')';
+    d.appendChild(sum);
+    for (const it of s.items) d.appendChild(makeRow(s, it));
+    root.appendChild(d);
+  }
+  applyFind();
+  $('settings').scrollTop = top;
+}
+
+async function loadSettings(force) {
+  if (!force && editing()) return;
+  try {
+    const r = await api('/api/settings');
+    if (r.ok) { settingsData = r.sections; renderSettings(); }
+  } catch (e) { /* the status light shows it */ }
+}
+
+function applyFind() {
+  const q = $('find').value.trim().toLowerCase();
+  for (const d of $('settings').querySelectorAll('details')) {
+    let any = false;
+    for (const row of d.querySelectorAll('.row')) {
+      const hit = !q || row.dataset.key.toLowerCase().includes(q) || row.querySelector('.h').textContent.toLowerCase().includes(q);
+      row.style.display = hit ? '' : 'none';
+      if (hit) any = true;
+    }
+    d.style.display = any ? '' : 'none';
+    if (q && any) d.open = true;
+  }
+}
+$('find').addEventListener('input', applyFind);
+
+/* ---------- commands ---------- */
+async function sendCmd(text) {
+  if (!text) return;
+  try {
+    const r = await post('/api/cmd', { cmd: text });
+    if (!r.ok) addLog([{ t: '--:--:--', text: 'Not sent: ' + (r.error || 'rejected') }]);
+  } catch (e) { addLog([{ t: '--:--:--', text: 'Could not reach hunter' }]); }
+  setTimeout(pollState, 400);
+}
+$('start').addEventListener('click', () => sendCmd('start'));
+$('stop').addEventListener('click', () => sendCmd('stop'));
+$('cmdform').addEventListener('submit', ev => { ev.preventDefault(); const v = $('cmd').value.trim(); $('cmd').value = ''; sendCmd(v); });
+$('clear').addEventListener('click', () => { $('log').textContent = ''; });
+
+/* ---------- go ---------- */
+if (!TOKEN) {
+  $('settings').innerHTML = '<div class="note">Open the address hunter prints in the game chat (it ends with ?t=...). //hunter gui shows it again.</div>';
+  $('conn').textContent = 'no token';
+} else {
+  pollState();
+  loadSettings(true);
+  setInterval(pollState, 1000);
+  setInterval(() => loadSettings(false), 6000);
+}
+</script>
+</body>
+</html>

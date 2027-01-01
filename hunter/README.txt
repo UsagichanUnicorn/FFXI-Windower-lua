@@ -10,7 +10,10 @@ INSTALL
   Copy the whole "hunter" folder into Windower4/addons/ so you have
     addons/hunter/hunter.lua
     addons/hunter/trusts.lua
-    addons/hunter/jobs/RDM.lua   (and WAR, NIN, DRG, SAM, DNC, DRK, WHM, COR, RUN, PLD, BRD, PUP, SMN)
+    addons/hunter/mb.lua
+    addons/hunter/gui.lua
+    addons/hunter/gui.html
+    addons/hunter/jobs/RDM.lua   (and WAR, NIN, DRG, SAM, DNC, DRK, WHM, COR, RUN, PLD, BRD, PUP, SMN, SCH)
   Then: //lua load hunter
   It can run next to the old "hunt" addon without touching it; use //hunter instead of //hunt.
   Settings are saved in addons/hunter/data/ (settings.xml for the core, one file per job).
@@ -28,11 +31,16 @@ QUICK START
 HOW IT WORKS
   hunter.lua       the core: finding and locking onto a target, moving, engaging, weaponskills,
                    skillchain following, spell-casting rules (stand still while casting, back
-                   off a spell that keeps failing), and the commands below.
+                   off a spell that keeps failing: after an interrupt the same spell is tried
+                   again later, never a lower tier of it), and the commands below.
   trusts.lua       Trust resummon (//hunter trusts). If this file is missing the rest of Hunter still works.
+  gui.lua/.html    the web GUI (//hunter gui). If gui.lua is missing the rest of Hunter still works.
   jobs/<JOB>.lua   everything specific to a job. The core loads the file for your main job and
                    the one for your sub job (RDM/NIN loads RDM.lua and NIN.lua). A job with no
                    file, such as THF, simply fights without extras.
+                   Spells: Hunter only casts what the game says you have learned. A spell your main job
+                   cannot cast is only cast through the sub job if the sub job's level allows it (so no
+                   Cure V with WHM as the sub job).
   Job abilities are used in melee, between weaponskills, when they are ready and the buff is
   missing. Buffs are also put up before a pull and between fights.
 
@@ -106,12 +114,22 @@ Movement notes
   the log.
 
 
-MAGIC BURST (RDM and DRK; NIN and RUN have their own, see below)
-  When a skillchain forms on the monster, the RDM (and the DRK, when DRK is the main job) casts
-  a spell of the matching element to burst it.
+MAGIC BURST (RDM, SCH, DRK, NIN and PLD; RUN has its own, see below)
+  One engine (mb.lua) does the bursting for every job, so there is one set of commands. When a skillchain forms
+  on the monster you are fighting, it waits mbdelay, then casts a spell that bursts it. The job files only say
+  which spell to use:
+    RDM, SCH   Fire / Blizzard / Aero / Stone / Thunder / Water, the best tier you can cast up to mbtier
+               (SCH main only; RDM main or sub)
+    DRK        the same, tier I to III (DRK main only)
+    NIN        Katon / Hyoton / Huton / Doton / Raiton / Suiton: San (NIN main only), then Ni, then Ichi.
+               It uses ninja tools and MP and only fires within 16 yalms
+    PLD        Light and Radiance chains only: Holy, or Divine Emblem then Holy II (PLD main only).
+               //hunter pldemblem [on|off] picks whether Divine Emblem is used
+  When several of your jobs could burst, the main job's burst is used, else the sub job's.
+  Spells your level does not allow are skipped (main job only; read from the game's spell list).
   //hunter mb [on|off]         turn bursting on or off
-  //hunter mbtier <n>          spell tier. RDM: 1-5 (default 4). DRK: 1-3 (default 3).
-                               At tier 2 the tier 1 spell follows right after.
+  //hunter mbtier <n>          the highest tier to use, 1-5 (default 4). You get the best tier you can cast up to
+                               this. At tier 2 the tier 1 spell follows right after.
   //hunter mbdelay <sec>       wait after the chain forms before bursting (default 1.5)
   //hunter mbstop <percent>    stop bursting under this MP % (default 25)
   //hunter mbresume <percent>  start again at this MP % (default 75)
@@ -120,7 +138,12 @@ MAGIC BURST (RDM and DRK; NIN and RUN have their own, see below)
                                (default 50)
   //hunter mbfollow <sec>      tier 2 follow-up: latest start after the chain (default 9, 0 = off)
   //hunter mbfollowwait <sec>  tier 2 follow-up: pause after the tier 2 cast lands (default 3.0)
+  The old names (pldmb, ninmb, schmb, pldmbdelay, ninmbdelay, schmbdelay, schmbstop, schmbresume) still work and
+  are forwarded to the ones above, with a note. The settings are in data/MB.xml. Settings from before this change
+  (the mb lines in data/RDM.xml, DRK.xml, NIN.xml, PLD.xml and SCH.xml) are not read any more, so set the tier and
+  timings again once. NIN used to wait 1.0 s by default; the shared default is 1.5 (mbdelay 1).
   The RUN module bursts differently (Swipe / Lunge); see RUN below.
+  If mb.lua cannot be loaded, Hunter says so and magic burst is off; everything else still works.
 
 
 AEONIC MODE
@@ -140,7 +163,7 @@ CAPACITY POINT RINGS
   //hunter rings                    shows the rings: on/off, where they are, charges, time until ready
   All off by default. When no capacity point bonus is active (Commitment or Dedication), you are not engaged
   (right after a kill is fine, even if the next target is already picked; Hunter holds still for the few seconds it takes) and a switched-on ring is ready, Hunter equips it in the Ring2 slot, waits
-  6 seconds (its use delay is 5), uses it, then puts the ring that was in Ring2 back. A new bonus replaces the old
+  8 seconds (its use delay is 5; 6 seconds was too short and the game refused the ring), uses it, then puts the ring that was in Ring2 back. A new bonus replaces the old
   one, so no ring is used while a bonus is still running. The order is Endorsement, Trizek, Facility, Capacity: the
   rings that recharge go first and the ones with limited charges last. Facility and Capacity switch themselves
   off when they are out of charges. If a ring does not take effect (still recharging, wrong bag) it is left alone
@@ -198,14 +221,13 @@ TRUSTS
   - Zoning or stopping Hunter clears the list. Trusts you summon after starting are not tracked until you
     use //hunter trusts now.
   //hunter trusts [on|off|now]   on/off (default on). With no argument it shows what is tracked.
-                                 now = note the Trusts in the party at this moment.
-
-JOBS
-
-RDM  Red Mage
-  Keeps self-buffs up, puts Haste II and Refresh on party members, keeps an En-spell up, keeps
-  enfeebles on the target, and magic bursts. Protect V and Shell V are skipped while Yoran-Oran
-  is in the party (//hunter yoran off to cast them anyway).
+  //hunter trustmp [on|off]        Koru-Moru with 0 MP does nothing. When he has been at 0 MP for 5 seconds, Hunter
+                                   finishes the fight as usual, then before it picks the next target it targets him,
+                                   releases him (/returntrust) and summons him again, then carries on. Default on. Only
+                                   Koru-Moru is checked; no other Trust's MP is looked at. With no argument it shows
+                                   the MP the game reports for him (so you can see the MP is being read). Needs him within
+                                   30 yalms and your weapon sheathed. If he cannot be released after 3 tries he is no
+                                   longer tracked.
   //hunter bar <name> [off]        keep a Bar spell up on yourself, e.g. //hunter bar sleep. Status: sleep, poison,
                                    paralyze, blind, silence, petrify, virus, amnesia. Element: fire, ice, wind, earth,
                                    thunder, water. One of each kind can be up at once (bar sleep + bar fire), and each is
@@ -235,7 +257,7 @@ RDM  Red Mage
   //hunter partybuffs              show the buffs the script can see on your party
   //hunter rdmstatus               why Refresh III is or is not being cast right now
   //hunter rdmfile                 debug: saved RDM settings next to what is in memory
-  Plus the magic burst commands above.
+  Magic burst: see MAGIC BURST above.
 
 WAR  Warrior
   Retaliation, Berserk and Warcry before weaponskills.   //hunter retaliation [on|off]
@@ -248,14 +270,7 @@ NIN  Ninja
     whenever it is ready and its buff is off. They share one recast and cancel each other, so
     only one is kept up.   //hunter innin   //hunter yonin   //hunter stance innin|yonin|off
     (default Innin; "innin off" or "yonin off" turns off the one that is selected)
-  Magic burst (NIN main or sub, on by default): when a skillchain forms on the target, casts an
-    elemental ninjutsu of a matching element (Katon fire, Hyoton ice, Huton wind, Doton earth,
-    Raiton thunder, Suiton water) at the highest tier you know: San (NIN main only), then Ni,
-    then Ichi. It uses ninja tools and MP. There is no light or dark ninjutsu, so Light chains
-    burst with fire, wind or thunder, and Darkness chains with ice, earth or water.
-    //hunter ninmb [on|off]
-    //hunter ninmbdelay <0-4>       seconds to wait after the chain forms (default 1.0)
-    These have their own names so they do not clash with //hunter mb (RDM / DRK).
+  Magic burst (NIN main or sub): see MAGIC BURST above.
 
 COR  Corsair
   Keeps Corsair's Roll up, plus an optional second roll. A COR sub job can only bestow one roll,
@@ -390,7 +405,7 @@ DRK  Dark Knight
   //hunter aspir [on|off]             //hunter aspirmpp <1-100>   Aspir II under this MP % (default 50)
 
 WHM  White Mage  (basic; a skeleton rather than a full healer)
-  Heals the lowest-HP party member by tier, keeps self-buffs up, keeps Afflatus Solace up.
+  Heals the lowest-HP party member by tier, keeps self-buffs up, keeps Afflatus Solace up (only when WHM is your main job).
   //hunter heal [on|off]        heal party members under the threshold
   //hunter heal [0|1 x6]        which party slots get healed (p0 = you)
   //hunter healhpp <percent>    heal members under this HP % (default 70)
@@ -402,9 +417,7 @@ PLD  Paladin  (basic; works on yourself only)
   idle and while you are being hit. Cure IV needs PLD level 55 (a sub job needs a Master Leveled main).
   Flash (level 37, 25 MP, range 20') is cast once on each new target when the fight starts.
   A resisted Flash is not retried.
-  Magic burst: when a Light or Radiance skillchain forms on your target, Hunter casts Holy (level 55). If
-  Divine Emblem (level 78, 3 minute recast) is ready and Holy II (level 99) can be cast, it uses Divine
-  Emblem first and casts Holy II instead. Other skillchains are ignored. Holy II costs 150 MP.
+  Magic burst (PLD main): Light and Radiance chains, with Holy or Divine Emblem + Holy II. See MAGIC BURST above.
   Phalanx (level 77), Enlight (level 85), Crusade (level 88, 18 MP, lasts 5 minutes, Enmity +30) and Reprisal (level 61) are kept up when PLD is your MAIN
   job and are recast when the buff is gone. Enlight can be Enlight II instead (enlight 2; needs the
   job point gift). Reprisal lasts 1 minute with a 3 minute recast, so it is up about a third of the time. Sentinel is used whenever
@@ -416,11 +429,40 @@ PLD  Paladin  (basic; works on yourself only)
   //hunter bash [on|off]            default on. When your target starts a TP move ("readies" an ability), Hunter uses
                                     Shield Bash at once if it is ready (PLD main, or PLD sub at level 15+; needs a shield;
                                     the stun is not guaranteed). Only the target Hunter is fighting counts.
-  //hunter pldmb [on|off]           burst Light skillchains (Light and Radiance) with Holy (PLD main only)
   //hunter pldemblem [on|off]        when Divine Emblem is ready, use it and burst with Holy II instead
-  //hunter pldmbdelay <sec>          wait after the chain forms before bursting (default 1.5)
   //hunter curehpp <start%> [<strongest tier under %>]    e.g. curehpp 75 50
   //hunter pld off                   turn the whole PLD module off (see below)
+
+SCH  Scholar  (SCH main job only; nothing runs with SCH as a sub job)
+  Arts: Hunter keeps Dark Arts (default) or Light Arts on. Dark Arts helps your Helix and black magic, Light Arts
+  helps Regen and cures. A Dark Arts / Light Arts switch is only made when the other one is missing.
+  Buffs: Regen, Protect, Shell, Stoneskin and Aquaveil are kept up, using the strongest tier you can cast at your
+  level. Hunter looks at the status effect the game lists for the spell. If the game gives none it recasts 150 seconds
+  after the last cast.
+  Sublimation (level 35): when it is not running and your HP is at least subhpp (70%), Hunter starts it. When it has
+  finished charging ("Sublimation: Complete") and your MP is under submpp (70%), Hunter uses it again to take the
+  stored MP. It does not take the MP early while it is still charging. A second use right after the first would
+  collect nothing, so Hunter waits a few seconds after each use.
+  Helix: the Helix of your chosen element (default dark) is kept on the target you are fighting. It is cast again
+  helixtime seconds (default 90) after the last one on the same target. Not on a target under 30% HP, not under 30% MP,
+  not beyond 20 yalms. A resisted Helix is tried again after about 10 seconds. The Helix has a 5 second cast time.
+  Magic burst (SCH main): see MAGIC BURST above (the biggest Stone IV / Fire III / Thunder III and so on you can cast).
+  Cure: under 75% HP a low tier (Cure II, Cure), under 50% the strongest (Cure IV to Cure).
+  Party heal (SCH main only, on by default): the party member in slots p1 to p5, within 20 yalms, with the lowest HP %
+  under schhealhpp (70%) gets a Cure tier by how much HP they are missing: Cure IV from 500 missing, Cure III from 250,
+  Cure II from 100, otherwise Cure (the numbers are rough guesses). It works while you are being hit, after your own cure.
+  With Dark Arts on, white magic casts about 20% slower than with Light Arts, so a healer may want //hunter arts light.
+  With WHM as the sub job the WHM module heals as well (it goes first); this one covers every other sub job.
+  Spells are only tried when your SCH level allows them (read from the game's spell list).
+  //hunter arts light|dark|off      Hunter waits 15 s after using Arts. If it has used it twice and the game never shows the
+                                   status, it stops, and lists your status effects in chat. Setting arts again re-arms it.
+                                   Addendum: Black counts as Dark Arts being on, Addendum: White as Light Arts.
+  //hunter schbuffs [on|off]         //hunter schbuff regen|protect|shell|stoneskin|aquaveil [on|off]
+  //hunter sublimation [on|off]      //hunter subhpp <percent>      //hunter submpp <percent>
+  //hunter helix <fire|ice|wind|earth|thunder|water|light|dark|off>      //hunter helixtime <seconds>
+  //hunter schcure [on|off]          //hunter schcurehpp <start%> [<strongest tier under %>]
+  //hunter schheal [on|off]          //hunter schheal [0|1 x5]      //hunter schhealhpp <percent>
+  //hunter sch off                   turn the whole SCH module off (see below)
 
 BRD  Bard
   Keeps two songs up on yourself (the party gets them if in range): the best Haste song and the best
@@ -450,6 +492,38 @@ BRD  Bard
   retried up to 3 times, then skipped for that enemy. Both are on by default.
   //hunter brd off                   turn the whole BRD module off (see below)
 
+WEB GUI
+  //hunter gui on        starts a small web server that listens only on this computer and prints an address in the
+                         chat, like http://127.0.0.1:8765/?t=k0123456789abcdef0123 . Open it in any browser on this PC.
+  //hunter gui           shows the address again.      //hunter gui off      stops it.
+  //hunter gui port <n>  use another port (1024-65535, default 8765) if something else is using it.
+  //hunter gui redirect on|off   (default off) with it on, http://127.0.0.1:8765/ alone (no ?t=...) sends the browser on to
+                         the full address, so that is all you type. Trade-off: anyone or anything that can reach that
+                         port on this PC (another Windows account, a local program) gets in without the secret, so
+                         the secret protects nothing. Bookmarking the full address once does the same without that.
+  //hunter gui newtoken  makes a new secret (the part after ?t=) and restarts; the old address stops working.
+  What the page shows:
+    - Settings: the core settings, the magic burst settings, and the settings of the job modules you have on now (main
+      and sub job). Each has its help text. Change one and it is saved at once, the same as typing the command.
+      Settings that only take one of a few words (SCH arts and helix, RDM dia / stoneskin / gain / bars / En-element,
+      NIN stance, PLD Enlight, RUN mode and ward, BRD Threnody element, PUP maneuver) are dropdowns. Others are
+      checkboxes, number boxes or text boxes.
+      The page follows a job change by itself. The search box filters the list.
+    - Output: a live copy of every line Hunter shows in its on-screen window (the last 500), with a command box
+      that runs //hunter <command>, and Start / Stop buttons at the top.
+  Notes:
+    - The GUI sets the value directly. Some //hunter commands also check the value or do something extra, so if a
+      setting seems off, use its command. The command box sends any //hunter command except "gui" and cannot chain
+      commands (no ; or line breaks).
+    - Safety: only requests from this computer are answered; every request needs the secret in the address, and the
+      Host / Origin headers are checked, so another web page cannot use it. The secret is kept in data/settings.xml
+      (gui_token), so the address stays the same next time. Do not post the address. The server is off until you turn
+      it on; "gui on" is remembered and starts it again after Hunter loads.
+    - If this Windower has no LuaSocket the server cannot start. Hunter then writes a read-only page instead,
+      addons/hunter/gui_view.html (output and settings, refreshes every 2 seconds); open that file from the folder.
+    - The page is one plain file (gui.html). Nothing needs to be installed.
+
+
 SWITCHING A JOB OFF
   //hunter <job> on|off     e.g. //hunter nin off, //hunter pld on. A switched-off job does nothing
                             (no abilities, spells or magic bursts) but all of its settings stay as they
@@ -473,11 +547,14 @@ ADDING A JOB
     mod.ja = { {name=, tgt=, need=function(c) ... end, gap=, gate=, after=, para=} }   abilities
     mod.idle(player, mob, buffs, now)   buffs before a pull / between fights; return true if it
                                         sent something
-    mod.first(...)                      melee, first priority (RDM magic burst)
+    mod.first(...)                      melee, first priority
     mod.gap(...)                        melee, in the gaps between weaponskills and abilities
     mod.pre_ws(player, buffs)           before a weaponskill (WAR buffs)
     mod.running(player, mob, buffs, recasts)   target is running away
     mod.on_action(act) / on_cast_finish / on_chunk / on_text / reset
+  Magic burst: register how the job bursts with the shared engine, e.g.
+    core.mb.register('RDM', {main_only = false, pick = core.mb.nuke_picker{name = core.mb.standard_names, top = 5}})
+  pick(ctx) may also be your own function returning {spell=, label=, data=} or {ja='Ability name'} (see mb.lua).
     mod.command(cmd, args) / mod.show(say, onoff) / mod.help
   See jobs/COR.lua (tiny) or jobs/NIN.lua for small examples.
 

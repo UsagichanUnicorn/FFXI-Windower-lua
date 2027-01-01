@@ -1,6 +1,6 @@
 -- RDM module for hunter. Loaded when RDM is your main or sub job.
 -- Keeps self-buffs up, Haste II / Refresh on chosen party slots, an En-spell, enfeebles on the
--- target, and magic-bursts skillchains on the hunt target.
+-- target. (Magic burst is in mb.lua.)
 local core = ...
 local res, config = core.res, core.config
 local chat, game_cmd, dist = core.chat, core.game_cmd, core.dist
@@ -22,14 +22,6 @@ local defaults = {
     bar_element = '',     -- Bar-element spell to keep up: fire, ice, wind, earth, thunder, water ('' = off)
     stoneskin = 'auto',   -- 'auto': part of //hunter buffs, 'on': kept up even with buffs off, 'off': never (//hunter stoneskin)
     en_element = 'thunder', -- fire, ice, wind, earth, thunder, water
-    mb = true,            -- magic burst the skillchains on the hunt target
-    mb_tier = 4,          -- magic burst spell tier: 1, 2, 3, 4 or 5
-    mb_follow = 9,        -- at tier 2: start the tier 1 follow-up no later than this many seconds after the chain (0 = off)
-    mb_follow_wait = 3.0, -- at tier 2: seconds to wait after the tier 2 cast lands before sending the follow-up
-    mb_delay = 1.5,       -- seconds to wait after a skillchain forms before bursting
-    mb_stop = 25,         -- magic burst stops when MP falls under this %
-    mb_resume = 75,       -- ...and starts again once MP is back to this %
-    mb_mpp = 50,          -- under this MP %, only burst the biggest chains
     gain = 'STR',         -- which Gain- spell to keep up: STR, DEX, VIT, AGI, INT, MND, CHR or off (//hunter gain)
     refresh_tier = 3,     -- 0 = no Refresh, 1 = Refresh, 2 = Refresh II, 3 = Refresh III (//hunter refresh [1|2|3|off])
     refresh_time = 150,   -- how long your Refresh lasts (seconds); re-cast a minute early
@@ -493,194 +485,9 @@ end
 --------------------------------------------------------------------------
 -- When a skillchain lands on the hunt target, cast a nuke of a matching element. At low MP only
 -- Light / Darkness (and Radiance / Umbra) chains are worth it.
-local TIER_NAMES = {fire = 'Fire', ice = 'Blizzard', wind = 'Aero',
-                    earth = 'Stone', thunder = 'Thunder', water = 'Water'}
--- [tier][element] = spell resource. Tier 1 can be chosen with //hunter mbtier 1 and is also the follow-up
--- cast after a tier 2 burst.
-local TIER_SPELLS = {[1] = {}, [2] = {}, [3] = {}, [4] = {}, [5] = {}}
-pcall(function()
-    local by = {}
-    for _, v in pairs(res.spells) do
-        if v.en then by[v.en] = v end
-    end
-    for el, base in pairs(TIER_NAMES) do
-        for tier, numeral in pairs({[1] = '', [2] = ' II', [3] = ' III', [4] = ' IV', [5] = ' V'}) do
-            local sp = by[base .. numeral]
-            TIER_SPELLS[tier][el] = sp
-            if sp then core.no_backoff[sp.id] = true end   -- a missed burst is just missed
-        end
-    end
-end)
-
--- Elements that burst each skillchain (light and dark have no Tier V, so they are left out)
-local BURST = {
-    Light = {'fire', 'wind', 'thunder'}, Radiance = {'fire', 'wind', 'thunder'},
-    Darkness = {'ice', 'earth', 'water'}, Umbra = {'ice', 'earth', 'water'},
-    Gravitation = {'earth'}, Fragmentation = {'wind', 'thunder'}, Distortion = {'ice', 'water'},
-    Fusion = {'fire'}, Liquefaction = {'fire'}, Induration = {'ice'}, Reverberation = {'water'},
-    Scission = {'earth'}, Detonation = {'wind'}, Impaction = {'thunder'},
-}
-local BIG_CHAINS = {Light = true, Radiance = true, Darkness = true, Umbra = true}
-local MB_ORDER = {'thunder', 'fire', 'ice', 'wind', 'earth', 'water'}   -- which element first when several fit
-local MB_START_WITHIN = 5      -- seconds after the chain forms that we may still start a cast
--- The magic burst window lasts 10 seconds (bg-wiki: Magic Burst) and a spell has to land inside it. The follow-up
--- is allowed to start up to settings.mb_follow seconds (default 9) after the chain; a tier 1 cast is short.
-local mb_follow = nil         -- {sp=, chain_at=}: tier 1 spell to cast right after a tier 2 burst
-local mb_paused = false        -- true between the stop and resume MP levels
-local mb_debug = false
-local mb_cast_at = 0
-local mb_pending = nil         -- {prop=, at=}: a skillchain on the target that we may burst
-
-local function mbd(msg)
-    if not mb_debug then return end
-    chat('MB: ' .. msg)
-    pcall(function()
-        local f = io.open(windower.addon_path .. 'mb_debug.log', 'a')
-        if f then f:write(os.date('%H:%M:%S ') .. msg .. '\n') f:close() end
-    end)
-end
-
-local function mb_set(prop, how)
-    local now = os.clock()
-    if mb_pending and now - mb_pending.at < 1.5 then return end   -- already noted this chain
-    mb_pending = {prop = prop, at = now}
-    chat('Skillchain: ' .. prop)
-    mbd('detected via ' .. how)
-end
-
-local function sc_name_from(text)
-    for _, n in ipairs(core.SC_NAMES) do
-        if text:find(n, 1, true) then return n end
-    end
-end
-
--- Any skillchain landing on the hunt target, whoever closed it
-function mod.on_action(act)
-    local hunt = core.hunt()
-    if not settings.mb or not hunt then return false end
-    local pl = windower.ffxi.get_player()
-    if pl and pl.main_job == 'DRK' then return false end   -- the DRK module bursts
-    for _, tg in ipairs(act.targets or {}) do
-        if tg.id == hunt.id then
-            for _, a in ipairs(tg.actions or {}) do
-                local m = a.add_effect_message
-                if m and m ~= 0 and ((m >= 288 and m <= 302) or (m >= 385 and m <= 398)) then
-                    local n = sc_name_from(res.action_messages[m] and res.action_messages[m].en or '')
-                    if n then mb_set(n, 'packet') return false end
-                end
-            end
-            if mb_debug and act.category == 3 then
-                local a1 = tg.actions and tg.actions[1]
-                mbd('WS on target, add_effect_message=' .. tostring(a1 and a1.add_effect_message))
-            end
-        end
-    end
-    return false
-end
-
--- Debug: record what the game says right after we send a burst cast
-function mod.on_text(original)
-    if mb_debug and original and os.clock() - mb_cast_at < 4 then
-        mbd('game: ' .. original:gsub('[%c]', ''))
-    end
-    return false
-end
-
-local function try_mb(player, buffs, now)
-    -- Stop at mb_stop % MP, start again at mb_resume % (checked every tick, not only after a chain)
-    if settings.mb and player.vitals and player.vitals.mpp then
-        local mpp_now = player.vitals.mpp
-        if not mb_paused and mpp_now < (tonumber(settings.mb_stop) or 25) then
-            mb_paused = true
-            chat(('MP %d%% - magic burst paused until %d%%'):format(mpp_now, tonumber(settings.mb_resume) or 75))
-        elseif mb_paused and mpp_now >= (tonumber(settings.mb_resume) or 75) then
-            mb_paused = false
-            chat(('MP %d%% - magic burst back on'):format(mpp_now))
-        end
-    end
-    -- Tier 2 burst done: cast the tier 1 spell of the same element while the window is still open
-    local f = mb_follow
-    if f then
-        local elapsed = now - f.chain_at
-        local latest = tonumber(settings.mb_follow) or 9
-        if mb_paused or not settings.mb or not core.hunt() or latest <= 0 or elapsed >= latest then
-            -- say why, so a follow-up that does not go off can be tuned (//hunter mbfollow)
-            chat(('No follow-up: %.1fs after the chain (limit %.1fs)%s'):format(
-                elapsed, latest, (mb_paused or not core.hunt()) and ', paused or no target' or ''))
-            mb_follow = nil
-        elseif now < (f.ready_at or 0) then
-            -- too soon after the tier 2 cast landed: the game refuses a spell sent this early
-            mbd(('follow-up waiting %.1fs more'):format(f.ready_at - now))
-        elseif not core.cast_busy(now) and not buffs[BUFF.Silence] then
-            local env = core.spell_env(player)
-            if env then
-                if not env.known[f.sp.id] then
-                    chat(f.sp.en .. ' not known - no follow-up')
-                    mb_follow = nil
-                elseif core.usable(env, player, f.sp) then
-                    mb_follow = nil
-                    mb_cast_at = now
-                    core.cast_spell(f.sp, '<t>', nil,
-                        ('Follow-up burst with %s (%.1fs after the chain)'):format(f.sp.en, elapsed))
-                    return true
-                else
-                    mbd(('follow-up waiting: %s not usable yet (mp=%d recast=%s)'):format(
-                        f.sp.en, env.mp, tostring(env.recasts[f.sp.recast_id])))
-                end
-            end
-        end
-    end
-    local p = mb_pending
-    if not p then return false end
-    if mb_paused then
-        mb_pending = nil
-        return false
-    end
-    if now - p.at > MB_START_WITHIN then
-        mb_pending = nil
-        return false
-    end
-    if not settings.mb or not core.has_job(player, 'RDM') or player.main_job == 'DRK' then mbd('mb off or not RDM') return false end
-    if now - p.at < (tonumber(settings.mb_delay) or 1.5) then return false end
-    if core.cast_busy(now) or buffs[BUFF.Silence] then mbd('waiting: busy/silenced') return false end
-    if now - core.get_last_ws() < 2.0 or now - core.get_last_ja() < 1.0 then mbd('waiting: just used WS/JA') return false end
-
-    local mpp = (player.vitals and player.vitals.mpp) or 100
-    if mpp < (settings.mb_mpp or 50) and not BIG_CHAINS[p.prop] then
-        chat(('MP %d%% - skipping %s burst'):format(mpp, p.prop))
-        mb_pending = nil
-        return false
-    end
-
-    local tier = tonumber(settings.mb_tier)
-    if tier ~= 1 and tier ~= 2 and tier ~= 3 and tier ~= 5 then tier = 4 end
-    local fits = {}
-    for _, el in ipairs(BURST[p.prop] or {}) do fits[el] = true end
-    local env = core.spell_env(player)
-    if not env then return false end
-    for _, el in ipairs(MB_ORDER) do
-        local sp = fits[el] and TIER_SPELLS[tier][el]
-        if sp and core.usable(env, player, sp) then
-            mb_cast_at = now
-            mb_pending = nil
-            -- At tier 2 the tier 1 spell of the same element follows when this cast finishes
-            local data = nil
-            if tier == 2 and TIER_SPELLS[1][el] and (tonumber(settings.mb_follow) or 9) > 0 then
-                data = {mb_follow_el = el, mb_chain_at = p.at}
-            end
-            core.cast_spell(sp, '<t>', data, ('Burst %s with %s'):format(p.prop, sp.en))
-            return true
-        end
-    end
-    for _, el in ipairs(MB_ORDER) do
-        local sp = fits[el] and TIER_SPELLS[tier][el]
-        if sp then
-            mbd(('%s: id=%s known=%s mp=%d/%d recast=%s'):format(sp.en, tostring(sp.id),
-                tostring(env.known[sp.id]), env.mp, sp.mp_cost or 0, tostring(env.recasts[sp.recast_id])))
-        end
-    end
-    return false
-end
+-- Magic burst is done by the shared engine (mb.lua); RDM only says which spells to use: Fire/Blizzard/Aero/Stone/
+-- Thunder/Water, tier I to V, the best one you can cast up to //hunter mbtier.
+core.mb.register('RDM', {pick = core.mb.nuke_picker{name = core.mb.standard_names, top = 5}})
 
 --------------------------------------------------------------------------
 -- Hooks called by the core
@@ -688,11 +495,6 @@ end
 -- Before a pull and between fights, while nothing is close
 function mod.idle(player, mob, buffs, now)
     return try_self_buffs(player, buffs, now) or try_party_buffs(player, buffs, now)
-end
-
--- In melee: the magic burst gets the first move
-function mod.first(player, mob, buffs, now)
-    return try_mb(player, buffs, now)
 end
 
 -- In melee, in the gaps between weaponskills and abilities
@@ -707,13 +509,6 @@ function mod.on_cast_finish(id, act, data, now)
     if data and data.target and sp then
         party_cast[sp.en .. '|' .. data.target] = now
     end
-    if data and data.mb_follow_el and settings.mb then
-        local sp1 = TIER_SPELLS[1][data.mb_follow_el]
-        if sp1 then
-            mb_follow = {sp = sp1, chain_at = data.mb_chain_at or now,
-                         ready_at = now + (tonumber(settings.mb_follow_wait) or 3.0)}
-        end
-    end
     if DEBUFF_BY_ID[id] then
         debuff_result(act, data and data.mob, DEBUFF_BY_ID[id], now)
         return 1
@@ -723,8 +518,6 @@ end
 
 function mod.reset()
     debuff_state = {}
-    mb_pending = nil
-    mb_follow = nil
 end
 
 -- Party buff packet (0x076): five other members, 48 bytes each. 8 bytes of ids at +4, then
@@ -929,58 +722,6 @@ function mod.command(cmd, args)
         local shown = {}
         for i = 0, 5 do shown[#shown + 1] = (settings[key .. i] and '1' or '0') end
         chat(name .. ' on slots p0-p5: ' .. table.concat(shown, ' '))
-    elseif cmd == 'mb' then
-        if args[2] ~= nil and args[2] ~= 'on' and args[2] ~= 'off' then
-            chat('Usage: mb [on|off]')
-            return true
-        end
-        toggle('mb', args[2], 'Magic burst')
-        mb_pending = nil
-    elseif cmd == 'mbtier' then
-        local n = tonumber(args[2])
-        if n == 1 or n == 2 or n == 3 or n == 4 or n == 5 then
-            settings.mb_tier = n
-            settings:save()
-        elseif args[2] ~= nil then
-            chat('Usage: mbtier <1|2|3|4|5>')
-            return true
-        end
-        local t = tonumber(settings.mb_tier)
-        chat(('Magic burst spells: tier %d'):format((t == 1 or t == 2 or t == 3 or t == 5) and t or 4))
-    elseif cmd == 'mbfollow' then
-        set_number('mb_follow', args[2], 0, 10, 'Usage: mbfollow <seconds 0-10>   (0 = no follow-up)', function()
-            local s = tonumber(settings.mb_follow) or 9
-            if s <= 0 then return 'Tier 2 follow-up: off' end
-            return ('Tier 2 follow-up: tier 1 spell may start up to %.1fs after the chain'):format(s)
-        end)
-    elseif cmd == 'mbfollowwait' then
-        set_number('mb_follow_wait', args[2], 0, 4, 'Usage: mbfollowwait <seconds 0-4>', function()
-            return ('Tier 2 follow-up: waits %.1fs after the tier 2 cast lands'):format(tonumber(settings.mb_follow_wait) or 3.0)
-        end)
-    elseif cmd == 'mbdelay' then
-        set_number('mb_delay', args[2], 0, 4, 'Usage: mbdelay <seconds 0-4>', function()
-            return ('Magic burst delay: %.1fs after the skillchain forms'):format(tonumber(settings.mb_delay) or 1.5)
-        end)
-    elseif cmd == 'mbdebug' then
-        mb_debug = not mb_debug
-        chat('MB debug: ' .. (mb_debug and 'on' or 'off'))
-    elseif cmd == 'mbstop' or cmd == 'mbresume' then
-        local key = (cmd == 'mbstop') and 'mb_stop' or 'mb_resume'
-        local n = tonumber(args[2])
-        if n and n >= 0 and n <= 100 then
-            settings[key] = n
-            mb_paused = false
-            settings:save()
-        elseif args[2] ~= nil then
-            chat('Usage: ' .. cmd .. ' <percent 0-100>')
-            return true
-        end
-        chat(('Magic burst stops under %d%% MP and resumes at %d%%'):format(
-            tonumber(settings.mb_stop) or 25, tonumber(settings.mb_resume) or 75))
-    elseif cmd == 'mbmp' then
-        set_number('mb_mpp', args[2], 0, 100, 'Usage: mbmp <percent 0-100>', function()
-            return ('Magic burst: only Light / Darkness chains under %d%% MP'):format(settings.mb_mpp or 50)
-        end)
     elseif cmd == 'bufftime' then
         set_number('buff_time', args[2], 120, 1800, 'Usage: bufftime <seconds, 120-1800>', function()
             return ('Haste II lasts %ds; re-cast after %ds'):format(settings.buff_time or 480, buff_gap('Haste II'))
@@ -1067,25 +808,15 @@ function mod.show(say, onoff)
     say(('RDM: skip Protect V / Shell V when Yoran-Oran is in the party: %s   Gain spell: %s   Dia: %s (%s)'):format(onoff(settings.yoran_skip), gain_name() or 'off', tostring(settings.dia), dia_name()))
     say(('Haste II slots p0-p5: %s   Refresh (%s) slots p0-p5: %s   Haste lasts %ss, Refresh %ss'):format(
         slots('haste'), refresh_name() or 'off', slots('refresh'), tostring(settings.buff_time or 480), tostring(settings.refresh_time or 150)))
-    say(('RDM magic burst: %s   big chains only under %d%% MP   stops under %d%% MP, resumes at %d%%'):format(
-        onoff(settings.mb), settings.mb_mpp or 50, tonumber(settings.mb_stop) or 25, tonumber(settings.mb_resume) or 75))
 end
 
 mod.help = {
     '//hunter yoran [on|off]   RDM: skip Protect V / Shell V while Yoran-Oran is in the party (default on)',
-    '//hunter mb [on|off]   RDM: magic burst the skillchains on the target',
-    '//hunter mbtier <1|2|3|4|5>   magic burst spell tier (default 4); at 2 the tier 1 spell follows right after',
-    '//hunter mbdelay <seconds>   wait this long after a skillchain forms before bursting (default 1.5)',
-    '//hunter mbstop <percent>   magic burst stops under this MP % (default 25)',
-    '//hunter mbresume <percent>   ...and starts again at this MP % (default 75)',
-    '//hunter mbmp <percent>   under this MP %, only burst Light / Darkness chains (default 50)',
     '//hunter bar <sleep|poison|...|fire|ice|...> [off]   RDM: keep a Bar-status and/or Bar-element spell up; bar off clears both',
     '//hunter stoneskin [on|off|auto]   RDM: auto = part of //hunter buffs, on = kept up even with buffs off, off = never',
     '//hunter buffs [on|off]   RDM: keep self-buffs and the party Haste II / Refresh up (off stops them; the En-spell has its own switch, //hunter en)',
     '//hunter debuffs [on|off]   RDM: keep debuffs on the target (the switch for all of them)',
     '//hunter slow|paralyze|distract [on|off]   RDM: Slow II / Paralyze II / Distract III on its own (while debuffs is on)',
-    '//hunter mbfollow <seconds>   tier 2 follow-up: latest start after the chain (default 9, 0 = off)',
-    '//hunter mbfollowwait <seconds>   tier 2 follow-up: pause after the tier 2 cast lands (default 3.0)',
     '//hunter rdmfile   debug: show the saved RDM settings next to what is in memory',
     '//hunter en [on|off|<element>]   RDM: En-spell on/off, or pick fire, ice, wind, earth, thunder, water',
     '//hunter haste [0|1 x6]   Haste II on party slots p0-p5, e.g. //hunter haste 1 1 0 1 0 1',
