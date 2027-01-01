@@ -118,6 +118,11 @@ local defaults = {
     mantle_gs = true,     -- tell GearSwap to leave the back slot alone while the mantle is on
     food = '',            -- food to eat from your inventory whenever the Food effect is gone ('' = off)
     trusts = true,        -- summon a Trust again when it died in a fight (the ones you had summoned when Hunter started)
+    trust_mp = true,      -- release and summon Koru-Moru again when he has run out of MP (//hunter trustmp)
+    gui = false,          -- the web GUI is on (//hunter gui on)
+    gui_port = 8765,      -- port of the web GUI (this computer only)
+    gui_token = '',       -- secret part of the web GUI address (made by hunter)
+    gui_redirect = false, -- the bare web GUI address (no secret) sends you on to the full one (//hunter gui redirect on)
     nm = '',              -- priority target: this monster is picked ahead of everything else whenever it is up
     aeonic = false,       -- Aeonic mode: without Aftermath Lv.3, hold TP to 3000 and use aeonic_ws, then go back to normal
     aeonic_ws = '',       -- the weaponskill used for it (the one that gives your Aeonic weapon its Aftermath)
@@ -170,7 +175,14 @@ local function game_cmd(str)
 end
 
 -- The table job modules receive. Filled in further down.
-local core = {res = res, settings = settings, config = config, RC = {}, BUFF = {Silence = 6},
+-- Every settings file that is loaded is noted here so the web GUI can list and change the settings
+local config_reg = {core = {settings = settings, defaults = defaults}}
+local config_wrap = setmetatable({load = function(a, b)
+    local s = config.load(a, b)
+    if type(a) == 'string' then config_reg[a] = {settings = s, defaults = b} end
+    return s
+end}, {__index = config})
+local core = {res = res, settings = settings, config = config_wrap, RC = {}, BUFF = {Silence = 6},
     SC_NAMES = nil, backoff_groups = {}, no_backoff = {}}
 
 -- Compare built-in ids against the resource files and say so if they disagree.
@@ -294,7 +306,9 @@ local function paint_log()
     log_box:show()
 end
 
+local hooks = {}   -- hooks.log is set by the web GUI to keep a copy of every line
 local function chat(msg)
+    if hooks.log then hooks.log(msg) end
     table.insert(log_lines, 1, msg)
     while #log_lines > 10 do
         table.remove(log_lines)
@@ -1086,6 +1100,23 @@ local function reset_cast()
     end
 end
 
+-- Spells that are tiers of one another: same name once a trailing " II" / ": Ni" is removed
+local family_cache = {}
+local function spell_family(id)
+    if family_cache[id] then return family_cache[id] end
+    local sp = res.spells[id]
+    local list = {}
+    if sp and sp.en then
+        local function stem(n) return (n:gsub(' [IVX]+$', ''):gsub(': %a+$', '')) end
+        local key = stem(sp.en)
+        for gid, v in pairs(res.spells) do
+            if v.en and stem(v.en) == key then list[#list + 1] = gid end
+        end
+    end
+    family_cache[id] = list
+    return list
+end
+
 -- A cast failed (interrupted, or the game never started it): back off, and
 -- if failures pile up, stop trying for a while instead of standing there casting.
 local function cast_failed(id, reason)
@@ -1104,6 +1135,9 @@ local function cast_failed(id, reason)
     if core.backoff_groups[id] then
         for _, gid in ipairs(core.backoff_groups[id]) do spell_next_try[gid] = now + delay end
     end
+    -- Every tier of the same spell waits too (Regen III interrupted: Regen II is not cast in its place,
+    -- Regen III is simply tried again later)
+    for _, gid in ipairs(spell_family(id)) do spell_next_try[gid] = now + delay end
     local sp = res.spells[id]
     chat(('%s %s - retry in %ds'):format(sp and sp.en or ('spell ' .. tostring(id)), reason, delay))
 
@@ -1129,6 +1163,7 @@ local function cast_busy(now)
     return now < cast_until
 end
 
+local gui = nil    -- web GUI (gui.lua), loaded at the end
 local trusts = {   -- replaced by trusts.lua further down; these do nothing if it fails to load
     snapshot = function() end, reset = function() end, resummon = function() return false end,
     note_cast = function() end, command = function() end}
@@ -1211,15 +1246,27 @@ function core.spell_env(player)
     return tick_env
 end
 
--- Can this spell be started right now? There is deliberately no level check: the game's own list of
--- known spells decides (tier V spells and job point gift spells are listed above level 99 in the
--- spell data, so a level check wrongly blocked them). If the game refuses a cast, the normal retry
--- back-off applies.
+-- Can the character cast this spell with the jobs it has on now? The game's own list of known spells decides what
+-- is learned. Tier V spells and job point gift spells are listed above level 99 in the spell data, so for the
+-- MAIN job there is deliberately no level limit up to what the list says (a plain level check blocked them).
+-- A spell the main job cannot cast at all (or not yet) can still be cast through the sub job, but only up to the
+-- sub job's level - that is what stops, for example, Cure V with WHM as the sub job.
+local function job_can_cast(sp, job_id, level, gift_ok)
+    local need = sp.levels and job_id and sp.levels[job_id]
+    if not need then return false end
+    return level >= need or (gift_ok and need > 99)
+end
+
 function core.usable(env, player, sp)
-    return os.clock() >= (spell_next_try[sp.id] or 0)
+    if not (os.clock() >= (spell_next_try[sp.id] or 0)
         and env.known[sp.id]
         and env.mp >= (sp.mp_cost or 0)
-        and env.recasts[sp.recast_id] == 0
+        and env.recasts[sp.recast_id] == 0) then
+        return false
+    end
+    if not sp.levels or not player.main_job_id then return true end   -- no level data: leave it to the game
+    return job_can_cast(sp, player.main_job_id, player.main_job_level or 0, true)
+        or job_can_cast(sp, player.sub_job_id, player.sub_job_level or 0, false)
 end
 
 -- Send a spell. `data` is handed back to the module's on_cast_finish when the cast completes.
@@ -1241,7 +1288,10 @@ function core.cast_spell(sp, target, data, label)
 end
 
 core.chat = chat
-core.say = function(msg) windower.add_to_chat(207, 'hunter: ' .. msg) end
+core.say = function(msg)
+    if hooks.log then hooks.log(msg) end
+    windower.add_to_chat(207, 'hunter: ' .. msg)
+end
 core.game_cmd = game_cmd
 core.dist = dist
 core.has_job = has_job
@@ -1274,6 +1324,24 @@ do
     end
 end
 pk.trust = trusts.resummon
+
+-- Magic burst lives in mb.lua (one engine for every job; the job files register how they burst).
+-- If it does not load, bursting is off and the job files still load.
+do
+    local path = windower.addon_path .. 'mb.lua'
+    local chunk, err = loadfile(path)
+    local ok, m
+    if chunk then ok, m = pcall(chunk, core) else ok, m = false, err end
+    if ok and type(m) == 'table' then
+        core.mb = m
+        core.mb_module = m
+    else
+        print('hunter: mb.lua did not load (magic burst is off): ' .. tostring(m))
+        core.mb = {register = function() end, busy = function() return false end,
+                   nuke_picker = function() return function() return nil end end,
+                   standard_names = function() return nil end}
+    end
+end
 
 -- Assist mode: when the leader is fighting and we are not, /assist them. The target that gives us is then
 -- adopted by the normal "<t> is source of truth" step in the tick. Returns true when it sent the command.
@@ -1405,7 +1473,7 @@ local RING_BAGS = {'inventory', 'wardrobe', 'wardrobe2', 'wardrobe3', 'wardrobe4
 -- Windower's extdata reports the reuse time 5 hours (18000 s) early; other addons add this back (MyHome, a Japanese
 -- Windower guide). I could not confirm it for other time zones, so //hunter rings prints the raw numbers.
 local RING_TIME_FIX = 18000
-local RING_WAIT = 6        -- seconds after equipping before it is used (the ring's use delay is 5)
+local RING_WAIT = 8        -- seconds after equipping before it is used (the ring's use delay is 5; 6 was too short, the game refused it)
 local ring = {st = nil, next_check = 0, failed = {}, ids = nil, ext = nil}
 
 local function ring_ext()
@@ -1582,17 +1650,38 @@ local function gearswap_loaded()
     return false
 end
 
-local function back_worn()   -- name of what is in the back slot (nil = empty)
+local function back_worn()   -- name of what is in the back slot (nil = empty), then which bag and slot it is in
     local eq = windower.ffxi.get_items('equipment')
     if not eq or not eq.back or eq.back == 0 then return nil end
     local it = windower.ffxi.get_items(eq.back_bag, eq.back)
     local def = it and it.id and res.items[it.id]
-    return def and def.en
+    return def and def.en, eq.back_bag, eq.back
+end
+
+-- Put the original back piece on again. It is equipped by its exact bag and slot (not by name, so a second cape with
+-- the same name, such as one augmented for another job, cannot be picked instead), and checked again afterwards.
+local function mantle_put_back()
+    local r = mantle.restore
+    if not r then return end
+    local cur, bag, idx = back_worn()
+    if cur == r.name and bag == r.bag and idx == r.idx then mantle.restore = nil return end
+    r.tries = (r.tries or 0) + 1
+    if r.tries > 4 then
+        chat('Could not put ' .. r.name .. ' back on - check your back slot')
+        mantle.restore = nil
+        return
+    end
+    local ok = pcall(function() windower.ffxi.set_equip(r.idx, 15, r.bag) end)
+    if not ok or r.tries > 2 then game_cmd('/equip back "' .. r.name .. '"') end
+    mantle.check_at = os.clock() + 1.5
 end
 
 local function mantle_restore()
     if mantle.gs then windower.send_command('gs enable back') end
-    if mantle.orig and back_worn() ~= mantle.orig then game_cmd('/equip back "' .. mantle.orig .. '"') end
+    if mantle.orig then
+        mantle.restore = {name = mantle.orig, bag = mantle.orig_bag, idx = mantle.orig_idx}
+        mantle_put_back()
+    end
     mantle.on, mantle.orig, mantle.gs, mantle.tgt = false, nil, false, nil
 end
 
@@ -1601,6 +1690,7 @@ pk.mantle_stop = function()
 end
 
 pk.mantle = function(player, now)
+    if mantle.restore and now >= (mantle.check_at or 0) then mantle_put_back() end
     if mantle.on then
         local t = windower.ffxi.get_mob_by_target('t')
         if player.status ~= 1 or not t or t.id ~= mantle.tgt or (t.hpp or 0) <= 0 or now - mantle.at > 180 then
@@ -1613,7 +1703,7 @@ pk.mantle = function(player, now)
     local t = windower.ffxi.get_mob_by_target('t')
     if not t or t.spawn_type ~= 16 or not t.hpp or t.hpp <= 0 or t.hpp > (settings.mantle_hpp or 15) then return end
     local name = settings.mantle_item
-    local cur = back_worn()
+    local cur, cbag, cidx = back_worn()
     if cur == name then mantle.retry = now + 5 return end   -- already wearing it
     if not ring_find({name = name}) then
         mantle.retry = now + 600
@@ -1621,6 +1711,7 @@ pk.mantle = function(player, now)
         return
     end
     mantle.on, mantle.orig, mantle.at, mantle.tgt = true, cur, now, t.id
+    mantle.orig_bag, mantle.orig_idx, mantle.restore = cbag, cidx, nil
     mantle.gs = settings.mantle_gs and gearswap_loaded() or false
     if mantle.gs then windower.send_command('gs disable back') end
     game_cmd('/equip back "' .. name .. '"')
@@ -1702,6 +1793,7 @@ local function load_jobs()
         if pa ~= pb then return pa > pb end
         return a.order < b.order
     end)
+    if core.mb_module then table.insert(mods, 1, core.mb_module) end   -- the magic burst engine goes first
 end
 
 local function job_names()
@@ -2404,6 +2496,10 @@ windower.register_event('addon command', function(...)
             job_off(job) and ' (its settings are kept)' or ''))
     elseif cmd == 'trusts' then
         trusts.command(args[2])
+    elseif cmd == 'trustmp' then
+        trusts.mp_command(args)
+    elseif cmd == 'gui' then
+        if gui then gui.command(args) else chat('gui.lua did not load') end
     elseif cmd == 'food' then
         local name = table.concat({select(2, ...)}, ' ')
         if args[2] == 'off' or args[2] == 'none' then name = '' end
@@ -2555,7 +2651,7 @@ windower.register_event('addon command', function(...)
         say('running: ' .. onoff(running) .. '   locked on: '
             .. (hunt and (tostring(hunt.name) .. ' #' .. tostring(hunt.id)) or 'none'))
         say('job modules: ' .. job_names())
-        say('trust resummon: ' .. onoff(settings.trusts))
+        say('trust resummon: ' .. onoff(settings.trusts) .. '   Koru-Moru out of MP: ' .. onoff(settings.trust_mp))
         say('food: ' .. ((settings.food or '') ~= '' and settings.food or 'off'))
         say('assist: ' .. ((settings.assist or '') ~= '' and settings.assist or 'off') .. '   follow: ' .. onoff(settings.assist_follow) .. '   warp home: ' .. onoff(settings.assist_warp))
         say(('aeonic mode: %s   weaponskill "%s"'):format(onoff(settings.aeonic), tostring(settings.aeonic_ws or '')))
@@ -2601,6 +2697,8 @@ windower.register_event('addon command', function(...)
             '//hunter assistwarp [on|off]     in assist mode, warp home with the Warp Ring when the party disbands (default on)',
             '//hunter assistfollow [on|off]   in assist mode, walk toward the leader between fights (default on)',
             '//hunter trusts [on|off|now]   summon a Trust again when it died in a fight (the ones present at start); now = note the current ones',
+            '//hunter trustmp [on|off]   release and summon Koru-Moru again when he has run out of MP (default on)',
+            '//hunter gui [on|off|port <n>|redirect on|off|newtoken]   web page with your settings and the output window (this computer only)',
             '//hunter nm <name>   priority target: attacked ahead of everything else as soon as it is up (//hunter nm off to clear)',
             '//hunter nmsound [on|off]   chime (hunter/nm.wav) when the priority target is first seen',
             '//hunter mws [on|off]   Magian WS mode: stop weaponskills near the end of a fight and land the killing blow with one',
@@ -2667,6 +2765,27 @@ windower.register_event('unload', function()
     hold_back(false)
     clear_hunt()
 end)
+
+-- Web GUI lives in gui.lua (if it does not load, everything else still works)
+do
+    local chunk, err = loadfile(windower.addon_path .. 'gui.lua')
+    local ok, g
+    if chunk then ok, g = pcall(chunk, core, {
+        settings = settings, chat = chat, config_reg = config_reg,
+        get_mods = function() return mods end,
+        get_status = function()
+            return {running = running, lock = hunt and hunt.name or '', jobs = job_names(),
+                    filter = settings.target, ws = settings.weaponskill}
+        end})
+    else ok, g = false, err end
+    if ok and type(g) == 'table' then
+        gui = g
+        hooks.log = g.log
+        if settings.gui then coroutine.schedule(function() pcall(g.start) end, 3) end
+    else
+        print('hunter: gui.lua did not load (web GUI is off): ' .. tostring(g))
+    end
+end
 
 -- In case the addon is loaded while already logged in
 load_jobs()

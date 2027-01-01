@@ -46,7 +46,7 @@ local function trusts_present()
             local st = slot.mob and slot.mob.spawn_type
             local k = slot.name:lower()
             if (st == 14 or (st == nil and trust_by_name[k])) then
-                out[k] = {name = slot.name, hpp = slot.hpp}
+                out[k] = {name = slot.name, hpp = slot.hpp, mp = slot.mp}
             end
         end
     end
@@ -101,6 +101,9 @@ local function trust_spell_for(key, env)
     return best
 end
 
+-- Only this Trust is checked for running out of MP (the others are left alone)
+local MP_TRUST = 'koru-moru'
+
 local function trust_note(key, text)
     if os.clock() - (trust_msg_at[key] or 0) > 30 then
         trust_msg_at[key] = os.clock()
@@ -121,7 +124,7 @@ local function trust_resummon(player, buffs, now, allies)
     for key, t in pairs(trust_roster) do
         local p = present[key]
         if p and (p.hpp or 1) > 0 then
-            t.dead = false
+            if not t.releasing then t.dead = false end
         elseif not t.dead then
             if now - people_changed < 20 then
                 trust_roster[key] = nil
@@ -133,6 +136,24 @@ local function trust_resummon(player, buffs, now, allies)
             elseif now >= trust_wait_until then
                 trust_roster[key] = nil
                 chat(t.name .. ' left the party - no longer tracked')
+            end
+        end
+    end
+
+    -- A Trust that has had 0 MP for a few seconds is useless: after the fight it is released and summoned again.
+    if settings.trust_mp then
+        for key, t in pairs(trust_roster) do
+            local p = present[key]
+            if key == MP_TRUST and p and not t.dead then
+                if type(p.mp) == 'number' and p.mp == 0 then
+                    t.mp_zero_since = t.mp_zero_since or now
+                    if now - t.mp_zero_since >= 5 then
+                        t.dead, t.releasing, t.tries, t.rel_tries, t.rel_stage = true, true, 0, 0, nil
+                        chat(t.name .. ' is out of MP - will release and summon it again after the fight')
+                    end
+                else
+                    t.mp_zero_since = nil
+                end
             end
         end
     end
@@ -163,6 +184,29 @@ local function trust_resummon(player, buffs, now, allies)
     for _, key in ipairs(pending) do
         local t = trust_roster[key]
         local sp = trust_spell_for(key, env)
+        if t.releasing then
+            if present[key] then
+                -- still there: target it, then dismiss the targeted Trust (/returntrust works on the target, weapon sheathed, within 30 yalms)
+                if t.rel_tries >= 3 then
+                    chat(('Could not release %s - no longer tracked'):format(t.name))
+                    trust_roster[key] = nil
+                    return false
+                end
+                if t.rel_stage == nil then
+                    t.rel_tries = t.rel_tries + 1
+                    core.game_cmd('/target "' .. t.name .. '"')
+                    t.rel_stage, t.rel_at = 'target', now
+                elseif t.rel_stage == 'target' and now - t.rel_at >= 0.8 then
+                    core.game_cmd('/returntrust')
+                    t.rel_stage, t.rel_at = 'retr', now
+                elseif t.rel_stage == 'retr' and now - t.rel_at >= 3 then
+                    t.rel_stage = nil   -- still there: try again
+                end
+                return true
+            end
+            t.releasing = false   -- it is gone: summon it again below
+            t.rel_stage = nil
+        end
         if not sp then
             trust_note(key, ('Cannot summon %s again: no Trust spell found for it'):format(t.name))
         elseif t.tries >= 3 then
@@ -203,6 +247,22 @@ function T.command(a)
     table.sort(names)
     chat(('Trust resummon: %s. Tracking: %s'):format(settings.trusts and 'on' or 'off',
         #names > 0 and table.concat(names, ', ') or 'none'))
+end
+
+-- //hunter trustmp [on|off]; args = all the words (args[1] = "trustmp")
+function T.mp_command(args)
+    local a = args[2]
+    if a == 'on' or a == 'off' then
+        settings.trust_mp = (a == 'on')
+        settings:save()
+    elseif a ~= nil then
+        chat('Usage: trustmp [on|off]')
+        return
+    end
+    -- show what the game reports for him, so you can see that the MP is really being read
+    local p = trusts_present()[MP_TRUST]
+    chat(('Koru-Moru out of MP: %s. %s'):format(settings.trust_mp and 'on' or 'off',
+        p and ('Koru-Moru is in the party, MP reads ' .. tostring(p.mp)) or 'Koru-Moru is not in the party'))
 end
 
 return T
